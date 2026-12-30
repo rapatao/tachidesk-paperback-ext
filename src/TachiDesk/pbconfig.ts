@@ -5,7 +5,7 @@ import {
 } from "@paperback/types";
 
 export default {
-    version: "4.0.0",
+    version: "4.0.1",
     name: "Tachidesk",
     icon: "icon.png",
     developers: [
