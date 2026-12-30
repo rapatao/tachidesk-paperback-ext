@@ -1,5 +1,5 @@
 {
-  "buildTime": "2026-12-30T17:43:36.068Z",
+  "buildTime": "2026-12-30T18:09:46.269Z",
   "builtWith": {
     "toolchain": "1.0.0-alpha.95",
     "types": "1.0.0-alpha.95"
@@ -10,7 +10,7 @@
   },
   "sources": [
     {
-      "version": "4.0.0",
+      "version": "4.0.1",
       "name": "Tachidesk",
       "icon": "icon.png",
       "developers": [
