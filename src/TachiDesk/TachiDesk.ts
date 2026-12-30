@@ -288,14 +288,21 @@ function discoverItemType(
     }
 }
 
-function imageUrlFor(serverURL: string, thumbnailUrl: string | undefined | null): string {
-    if (!thumbnailUrl) {
-        return "";
+function imageUrlFor(
+    serverURL: string,
+    mangaId: number | string | undefined,
+    thumbnailUrl: string | undefined | null
+): string {
+    if (thumbnailUrl) {
+        if (thumbnailUrl.startsWith("http")) {
+            return thumbnailUrl;
+        }
+        return serverURL + thumbnailUrl.replace(/^\//, "");
     }
-    if (thumbnailUrl.startsWith("http")) {
-        return thumbnailUrl;
+    if (mangaId !== undefined) {
+        return `${serverURL}api/v1/manga/${encodeURIComponent(String(mangaId))}/thumbnail`;
     }
-    return serverURL + thumbnailUrl.replace(/^\//, "");
+    return "";
 }
 
 interface MangaTileNode {
@@ -357,7 +364,7 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
         ];
 
         const mangaInfo: MangaInfo = {
-            thumbnailUrl: imageUrlFor(serverURL, manga.thumbnailUrl),
+            thumbnailUrl: imageUrlFor(serverURL, mangaId, manga.thumbnailUrl),
             synopsis: manga.description ?? "",
             primaryTitle: manga.title ?? "",
             secondaryTitles: [],
@@ -694,7 +701,7 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
             }
             seen.add(idStr);
 
-            const imageUrl = imageUrlFor(serverURL, manga.thumbnailUrl);
+            const imageUrl = imageUrlFor(serverURL, manga.id, manga.thumbnailUrl);
 
             if (itemType === "featuredCarouselItem") {
                 items.push({
@@ -770,7 +777,7 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
                     items.push({
                         mangaId: String(manga.id),
                         title: manga.title,
-                        imageUrl: imageUrlFor(serverURL, manga.thumbnailUrl),
+                        imageUrl: imageUrlFor(serverURL, manga.id, manga.thumbnailUrl),
                         subtitle: getSourceNameFromId(serverSources, source),
                         contentRating: ContentRating.EVERYONE,
                     });
