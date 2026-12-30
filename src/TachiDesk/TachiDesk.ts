@@ -1,41 +1,35 @@
 import {
-    BadgeColor,
-    Chapter,
-    ChapterDetails,
     ContentRating,
-    DUIForm,
-    DUISection,
-    HomeSection,
-    HomeSectionType,
-    MangaProgress,
-    MangaProgressProviding,
-    PagedResults,
-    PaperbackExtensionBase,
-    Request,
-    Response,
-    SearchRequest,
-    SourceInfo,
-    SourceIntents,
-    SourceManga,
-    TagSection,
-    TrackerActionQueue,
-} from "@paperback/types"
+    DiscoverSectionType,
+    EndOfPageResults,
+    Form,
+    type Chapter,
+    type ChapterDetails,
+    type ChapterReadActionQueueProcessingResult,
+    type DiscoverSection,
+    type DiscoverSectionItem,
+    type ExtensionImpl,
+    type FormSectionElement,
+    type MangaInfo,
+    type MangaProgress,
+    type Metadata,
+    type PagedResults,
+    type SearchQuery,
+    type SearchResultItem,
+    type SortingOption,
+    type SourceManga,
+    type TagSection,
+    type TrackedMangaChapterReadAction,
+} from "@paperback/types";
 
+import type TachiDeskConfig from "./pbconfig.js";
+import { SettingsForm } from "./Settings.js";
 import {
-    HomepageSettings,
-    categoriesSettings,
-    languageSettings,
-    resetSettingsButton,
-    serverAddressSettings,
-    sourceSettings,
-} from "./Settings";
-
-import {
+    AuthInterceptor,
+    DEFAULT_MANGA_PER_ROW,
     DEFAULT_SERVER_URL,
     fetchServerCategories,
     fetchServerSources,
-    getAuthState,
-    getAuthString,
     getCategoryFromId,
     getCategoryNameFromId,
     getCategoryRowState,
@@ -46,36 +40,18 @@ import {
     getServerCategories,
     getServerSources,
     getServerURL,
-    getSourceFromId,
     getSourceNameFromId,
     getSourceRowState,
     getSourceRowStyle,
     getUpdatedRowState,
     getUpdatedRowStyle,
     graphqlRequest,
-    serverUnavailableMangaTiles,
+    GraphQLRateLimiter,
     setServerCategories,
     setServerSources,
     testGraphQL,
-    v1Migration
-} from "./Common";
-
-export const TachiDeskInfo: SourceInfo = {
-    author: 'ofelizestevez & Alles',
-    description: 'Paperback extension which aims to bridge all of Tachidesks features and the Paperback App. (GraphQL)',
-    icon: 'icon.png',
-    name: 'Tachidesk',
-    version: '3.0.0',
-    websiteBaseURL: "https://github.com/Suwayomi/Tachidesk-Server",
-    contentRating: ContentRating.EVERYONE,
-    sourceTags: [
-        {
-            text: "Self-hosted",
-            type: BadgeColor.GREY
-        }
-    ],
-    intents: SourceIntents.MANGA_CHAPTERS | SourceIntents.SETTINGS_UI | SourceIntents.HOMEPAGE_SECTIONS | SourceIntents.MANGA_TRACKING
-}
+    v1Migration,
+} from "./Common.js";
 
 // =================================================================
 // GraphQL Query / Mutation Definitions
@@ -233,7 +209,10 @@ const GQL_GET_MANGA_FULL = `
             title
             lastReadChapter {
                 id
+                sourceOrder
                 chapterNumber
+                name
+                uploadDate
             }
         }
     }
@@ -250,541 +229,599 @@ const GQL_UPDATE_CHAPTER_READ = `
     }
 `;
 
-export class TachiDesk implements PaperbackExtensionBase, MangaProgressProviding {
-    stateManager = App.createSourceStateManager();
-    requestManager = App.createRequestManager({
-        requestsPerSecond: 4,
-        requestTimeout: 20000,
-        interceptor: {
-            interceptRequest: async (request: Request) => {
-                const authEnabled = await getAuthState(this.stateManager);
+// =================================================================
+// Helpers
+// =================================================================
 
-                if (authEnabled) {
-                    request.headers = {
-                        ...request.headers,
-                        authorization: await getAuthString(this.stateManager)
-                    }
-                }
-
-                return request
-            },
-            interceptResponse: async (response: Response): Promise<Response> => {
-                return response
-            }
-        }
-    })
-
-    serverAddress = ""
-
-    // Settings
-    async getSourceMenu(): Promise<DUISection> {
-        return App.createDUISection({
-            id: "main",
-            header: "Source Settings",
-            footer: "IMPORTANT NOTE: settings are more stable if you wait for your homepage section to load.",
-            isHidden: false,
-            rows: async () => [
-                serverAddressSettings(this.stateManager, this.requestManager),
-                HomepageSettings(this.stateManager, this.requestManager),
-                await categoriesSettings(this.stateManager, this.requestManager),
-                await languageSettings(this.stateManager),
-                await sourceSettings(this.stateManager, this.requestManager),
-                await resetSettingsButton(this.stateManager)
-            ]
-        })
+function getNumericMetadataField(metadata: Metadata | undefined, key: string): number | undefined {
+    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+        return undefined;
     }
+    const value = metadata[key];
+    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
 
-    // share URL
-    getMangaShareUrl(mangaId: string): string {
-        if (this.serverAddress != "") {
-            return this.serverAddress + "manga/" + mangaId
+function getPage(metadata: Metadata | undefined): number {
+    const page = getNumericMetadataField(metadata, "page");
+    return page !== undefined && page > 0 ? page : 1;
+}
+
+function getMetadataSources(metadata: Metadata | undefined): Record<string, boolean> {
+    const result: Record<string, boolean> = {};
+    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+        return result;
+    }
+    const sources = metadata["sources"];
+    if (!sources || typeof sources !== "object" || Array.isArray(sources)) {
+        return result;
+    }
+    for (const [key, value] of Object.entries(sources)) {
+        if (typeof value === "boolean") {
+            result[key] = value;
         }
-        return ""
+    }
+    return result;
+}
+
+function sectionTypeForStyle(style: string | undefined): DiscoverSectionType {
+    switch (style) {
+        case "singleRowLarge":
+            return DiscoverSectionType.prominentCarousel;
+        case "featured":
+            return DiscoverSectionType.featured;
+        case "doubleRow":
+        case "singleRowNormal":
+        default:
+            return DiscoverSectionType.simpleCarousel;
+    }
+}
+
+function discoverItemType(
+    sectionType: DiscoverSectionType
+): "featuredCarouselItem" | "prominentCarouselItem" | "simpleCarouselItem" {
+    switch (sectionType) {
+        case DiscoverSectionType.featured:
+            return "featuredCarouselItem";
+        case DiscoverSectionType.prominentCarousel:
+            return "prominentCarouselItem";
+        default:
+            return "simpleCarouselItem";
+    }
+}
+
+function imageUrlFor(serverURL: string, thumbnailUrl: string | undefined | null): string {
+    if (!thumbnailUrl) {
+        return "";
+    }
+    if (thumbnailUrl.startsWith("http")) {
+        return thumbnailUrl;
+    }
+    return serverURL + thumbnailUrl.replace(/^\//, "");
+}
+
+interface MangaTileNode {
+    id: number | string;
+    title: string;
+    thumbnailUrl?: string;
+}
+
+class EmptyForm extends Form {
+    override getSections(): FormSectionElement<unknown>[] {
+        return [];
+    }
+}
+
+// =================================================================
+// Extension
+// =================================================================
+
+export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig> {
+    private authInterceptor?: AuthInterceptor;
+    private rateLimiter?: GraphQLRateLimiter;
+
+    async initialise(): Promise<void> {
+        this.authInterceptor = new AuthInterceptor();
+        this.authInterceptor.registerInterceptor();
+
+        this.rateLimiter = new GraphQLRateLimiter("tachidesk-rate-limit", {
+            numberOfRequests: 4,
+            bufferInterval: 1,
+            ignoreImages: true,
+        });
+        this.rateLimiter.registerInterceptor();
+
+        v1Migration();
     }
 
     async getMangaDetails(mangaId: string): Promise<SourceManga> {
-        const result = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_MANGA, {
-            id: parseInt(mangaId)
+        const result = await graphqlRequest(GQL_GET_MANGA, {
+            id: parseInt(mangaId, 10),
         });
 
-        const manga = result.data.manga;
-        const serverURL = await getServerURL(this.stateManager);
+        const manga = result?.data?.manga;
+        if (!manga) {
+            throw new Error(`Manga not found: ${mangaId}`);
+        }
 
-        const tags: [TagSection] = [
-            App.createTagSection({
+        const serverURL = getServerURL();
+        const genres: string[] = Array.isArray(manga.genre) ? manga.genre : [];
+
+        const tagGroups: TagSection[] = [
+            {
                 id: "0",
-                label: "genres",
-                tags: (manga.genre ?? []).map((tag: string) => App.createTag({
+                title: "genres",
+                tags: genres.map((tag) => ({
                     id: tag,
-                    label: tag
-                }))
-            })
+                    title: tag,
+                })),
+            },
         ];
 
-        return App.createSourceManga({
-            id: mangaId,
-            mangaInfo: App.createMangaInfo({
-                titles: [manga.title],
-                image: manga.thumbnailUrl ? serverURL + manga.thumbnailUrl.replace(/^\//, "") : "",
-                author: manga.author ?? "",
-                artist: manga.artist ?? "",
-                desc: manga.description ?? "",
-                status: manga.status ?? "",
-                tags
-            })
-        })
+        const mangaInfo: MangaInfo = {
+            thumbnailUrl: imageUrlFor(serverURL, manga.thumbnailUrl),
+            synopsis: manga.description ?? "",
+            primaryTitle: manga.title ?? "",
+            secondaryTitles: [],
+            contentRating: ContentRating.EVERYONE,
+            status: manga.status ?? undefined,
+            artist: manga.artist ?? undefined,
+            author: manga.author ?? undefined,
+            tagGroups,
+            shareUrl: `${serverURL}manga/${mangaId}`,
+        };
+
+        return {
+            mangaId,
+            mangaInfo,
+        };
     }
 
-    async getChapters(mangaId: string): Promise<Chapter[]> {
-        const mangaIdInt = parseInt(mangaId);
+    async getChapters(sourceManga: SourceManga): Promise<Chapter[]> {
+        const mangaIdInt = parseInt(sourceManga.mangaId, 10);
 
         // Get manga to check lastFetchedAt
-        const mangaResult = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_MANGA, {
-            id: mangaIdInt
+        const mangaResult = await graphqlRequest(GQL_GET_MANGA, {
+            id: mangaIdInt,
         });
-        const manga = mangaResult.data.manga;
+        const manga = mangaResult?.data?.manga;
 
         // If last fetched more than a day ago, fetch online
-        const lastFetched = parseInt(manga.lastFetchedAt ?? "0");
-        if (lastFetched < Math.floor(Date.now() / 1000) - 86400) {
+        const lastFetched = parseInt(manga?.lastFetchedAt ?? "0", 10);
+        if (!Number.isFinite(lastFetched) || lastFetched < Math.floor(Date.now() / 1000) - 86400) {
             try {
-                await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_MANGA_ONLINE_FETCH, {
-                    id: mangaIdInt
+                await graphqlRequest(GQL_GET_MANGA_ONLINE_FETCH, {
+                    id: mangaIdInt,
                 });
-                await graphqlRequest(this.stateManager, this.requestManager, GQL_FETCH_CHAPTERS, {
-                    mangaId: mangaIdInt
+                await graphqlRequest(GQL_FETCH_CHAPTERS, {
+                    mangaId: mangaIdInt,
                 });
             } catch (e) {
                 console.log(`Error during online fetch: ${e}`);
             }
         }
 
-        const chaptersResult = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_CHAPTERS, {
-            mangaId: mangaIdInt
+        const chaptersResult = await graphqlRequest(GQL_GET_CHAPTERS, {
+            mangaId: mangaIdInt,
         });
-
-        this.serverAddress = await getServerURL(this.stateManager);
 
         const chapters: Chapter[] = [];
+        const nodes: any[] = chaptersResult?.data?.chapters?.nodes ?? [];
 
-        for (const chapter of chaptersResult.data.chapters.nodes) {
-            chapters.push(
-                App.createChapter({
-                    id: chapter.sourceOrder.toString(),
-                    name: chapter.name,
-                    chapNum: chapter.chapterNumber,
-                    time: new Date(parseInt(chapter.uploadDate)),
-                    sortingIndex: chapter.sourceOrder
-                })
-            )
+        for (const chapter of nodes) {
+            const uploadDate = parseInt(chapter.uploadDate, 10);
+            chapters.push({
+                chapterId: String(chapter.sourceOrder),
+                sourceManga,
+                langCode: "en",
+                chapNum: chapter.chapterNumber ?? 0,
+                title: chapter.name ?? undefined,
+                publishDate: Number.isFinite(uploadDate) ? new Date(uploadDate) : undefined,
+                sortingIndex: chapter.sourceOrder,
+            });
         }
 
-        return chapters
+        return chapters;
     }
 
-    async getChapterDetails(mangaId: string, chapterId: string): Promise<ChapterDetails> {
-        const serverURL = await getServerURL(this.stateManager);
+    async getChapterDetails(chapter: Chapter): Promise<ChapterDetails> {
+        const serverURL = getServerURL();
+        const mangaId = chapter.sourceManga.mangaId;
+        const chapterId = chapter.chapterId;
 
         // chapterId here is the sourceOrder. We need to look up the actual chapter id.
-        const chapterResult = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_CHAPTER, {
-            mangaId: parseInt(mangaId),
-            sourceOrder: parseInt(chapterId)
+        const chapterResult = await graphqlRequest(GQL_GET_CHAPTER, {
+            mangaId: parseInt(mangaId, 10),
+            sourceOrder: parseInt(chapterId, 10),
         });
 
-        const chapterNode = chapterResult.data.chapters.nodes[0];
+        const chapterNode = chapterResult?.data?.chapters?.nodes?.[0];
         if (!chapterNode) {
             throw new Error(`Chapter not found for mangaId=${mangaId}, sourceOrder=${chapterId}`);
         }
 
         // Trigger page fetch (also gets the page URLs)
-        const pagesResult = await graphqlRequest(this.stateManager, this.requestManager, GQL_FETCH_CHAPTER_PAGES, {
-            chapterId: chapterNode.id
+        const pagesResult = await graphqlRequest(GQL_FETCH_CHAPTER_PAGES, {
+            chapterId: chapterNode.id,
         });
 
-        let pages: string[] = [];
-        const fetchedPages: string[] | undefined = pagesResult.data?.fetchChapterPages?.pages;
+        const pages: string[] = [];
+        const fetchedPages: string[] | undefined = pagesResult?.data?.fetchChapterPages?.pages;
 
         if (fetchedPages && fetchedPages.length > 0) {
-            pages = fetchedPages.map((p) => {
-                if (p.startsWith("http")) return p;
-                return serverURL + p.replace(/^\//, "");
-            });
+            for (const p of fetchedPages) {
+                if (p.startsWith("http")) {
+                    pages.push(p);
+                } else {
+                    pages.push(serverURL + p.replace(/^\//, ""));
+                }
+            }
         } else {
             // Fallback: construct page URLs from pageCount
-            for (const pageIndex of Array(chapterNode.pageCount).keys()) {
-                pages.push(`${serverURL}api/v1/manga/${mangaId}/chapter/${chapterId}/page/${pageIndex}`);
+            const pageCount = Number(chapterNode.pageCount) || 0;
+            for (let pageIndex = 0; pageIndex < pageCount; pageIndex++) {
+                pages.push(
+                    `${serverURL}api/v1/manga/${mangaId}/chapter/${chapterId}/page/${pageIndex}`
+                );
             }
         }
 
-        return App.createChapterDetails({
+        return {
             id: chapterId,
             mangaId,
-            pages
-        })
+            pages,
+        };
     }
 
-    // Homepage sections
-    async getHomePageSections(sectionCallback: (section: HomeSection) => void): Promise<void> {
-        const promises: Promise<void>[] = [];
-
-        // Check for v1 migration
-        if (await this.stateManager.retrieve("server_address")) {
-            await v1Migration(this.stateManager)
-        }
-
-        // Error checking
-        const testResult = await testGraphQL(this.stateManager, this.requestManager);
+    async getDiscoverSections(): Promise<DiscoverSection[]> {
+        const testResult = await testGraphQL();
         if (testResult instanceof Error) {
-            const section = App.createHomeSection({
-                id: "unset",
-                title: "Server Error",
-                containsMoreItems: false,
-                type: "singleRowNormal",
-                items: serverUnavailableMangaTiles()
-            });
-            sectionCallback(section);
-            return;
+            return [
+                {
+                    id: "unset",
+                    title: "Server Error",
+                    type: DiscoverSectionType.simpleCarousel,
+                },
+            ];
         }
 
-        const serverURL = await getServerURL(this.stateManager);
-        const serverSources = await getServerSources(this.stateManager);
-        const serverCategories = await getServerCategories(this.stateManager);
-
-        // Refresh sources/categories on background
-        if (serverURL !== DEFAULT_SERVER_URL) {
-            promises.push(
-                fetchServerSources(this.stateManager, this.requestManager).then((response) => {
-                    if (JSON.stringify(response) !== JSON.stringify(serverSources)) {
-                        setServerSources(this.stateManager, response)
-                    }
-                })
-            )
-
-            promises.push(
-                fetchServerCategories(this.stateManager, this.requestManager).then((response) => {
-                    if (JSON.stringify(response) !== JSON.stringify(serverCategories)) {
-                        setServerCategories(this.stateManager, response)
-                    }
-                })
-            )
+        // Refresh sources/categories in the background
+        if (getServerURL() !== DEFAULT_SERVER_URL) {
+            try {
+                const [sources, categories] = await Promise.all([
+                    fetchServerSources(),
+                    fetchServerCategories(),
+                ]);
+                setServerSources(sources);
+                setServerCategories(categories);
+            } catch (e) {
+                console.log(`Failed to refresh server data: ${e}`);
+            }
         }
 
-        const mangaPerRow = await getMangaPerRow(this.stateManager);
-        const updatedRowState = await getUpdatedRowState(this.stateManager);
-        const categoryRowState = await getCategoryRowState(this.stateManager);
-        const sourceRowState = await getSourceRowState(this.stateManager);
-        const updatedRowStyle = (await getUpdatedRowStyle(this.stateManager))[0];
-        const categoryRowStyle = (await getCategoryRowStyle(this.stateManager))[0];
-        const sourceRowStyle = (await getSourceRowStyle(this.stateManager))[0];
+        const serverSources = getServerSources();
+        const serverCategories = getServerCategories();
 
-        type SectionDef = {
-            section: HomeSection;
-            type: "updated" | "category" | "popular" | "latest";
-            id: string | number;
-        };
-        const sections: SectionDef[] = [];
+        const updatedRowState = getUpdatedRowState();
+        const categoryRowState = getCategoryRowState();
+        const sourceRowState = getSourceRowState();
+        const updatedRowStyle = getUpdatedRowStyle()[0];
+        const categoryRowStyle = getCategoryRowStyle()[0];
+        const sourceRowStyle = getSourceRowStyle()[0];
+
+        const sections: DiscoverSection[] = [];
 
         if (updatedRowState) {
             sections.push({
-                section: App.createHomeSection({
-                    id: "updated",
-                    title: "Recently Updated",
-                    containsMoreItems: true,
-                    type: HomeSectionType[updatedRowStyle as keyof typeof HomeSectionType]
-                }),
-                type: "updated",
-                id: 0
-            })
+                id: "updated",
+                title: "Recently Updated",
+                type: sectionTypeForStyle(updatedRowStyle),
+            });
         }
 
         if (categoryRowState) {
-            const fetchedCategories = await fetchServerCategories(this.stateManager, this.requestManager)
-            const selectedCategories: Array<string> = await getSelectedCategories(this.stateManager)
-
-            const orderedSelectedCategories = Object.keys(fetchedCategories)
+            const selectedCategories = getSelectedCategories();
+            const orderedCategoryIds = Object.keys(serverCategories)
                 .filter((key) => selectedCategories.includes(key))
                 .sort((a, b) => {
-                    const aOrder = getCategoryFromId(fetchedCategories, a).order
-                    const bOrder = getCategoryFromId(fetchedCategories, b).order
-                    if (aOrder < bOrder) return -1;
-                    if (aOrder > bOrder) return 1;
-                    return 0;
-                })
+                    const aOrder = getCategoryFromId(serverCategories, a).order;
+                    const bOrder = getCategoryFromId(serverCategories, b).order;
+                    return aOrder - bOrder;
+                });
 
-            for (const categoryId of orderedSelectedCategories) {
+            for (const categoryId of orderedCategoryIds) {
                 sections.push({
-                    section: App.createHomeSection({
-                        id: "category-" + categoryId,
-                        title: getCategoryNameFromId(fetchedCategories, categoryId),
-                        containsMoreItems: true,
-                        type: HomeSectionType[categoryRowStyle as keyof typeof HomeSectionType]
-                    }),
-                    type: "category",
-                    id: categoryId
-                })
+                    id: "category-" + categoryId,
+                    title: getCategoryNameFromId(serverCategories, categoryId),
+                    type: sectionTypeForStyle(categoryRowStyle),
+                });
             }
         }
 
         if (sourceRowState) {
-            const fetchedSources = await getServerSources(this.stateManager);
-            const selectedSources = await getSelectedSources(this.stateManager);
+            const selectedSources = getSelectedSources();
 
             for (const sourceId of selectedSources) {
-                sections.push({
-                    section: App.createHomeSection({
-                        id: "popular-" + sourceId,
-                        title: getSourceNameFromId(fetchedSources, sourceId) + " (Popular)",
-                        containsMoreItems: true,
-                        type: HomeSectionType[sourceRowStyle as keyof typeof HomeSectionType]
-                    }),
-                    type: "popular",
-                    id: sourceId
-                })
+                // Skip stale selections (e.g. migrated from an older server or an
+                // uninstalled extension) instead of showing "OLD ENTRY OR ERROR".
+                const source = serverSources[String(sourceId)];
+                if (!source) {
+                    continue;
+                }
 
-                if (getSourceFromId(fetchedSources, sourceId).supportsLatest) {
+                sections.push({
+                    id: "popular-" + sourceId,
+                    title: getSourceNameFromId(serverSources, sourceId) + " (Popular)",
+                    type: sectionTypeForStyle(sourceRowStyle),
+                });
+
+                if (source.supportsLatest) {
                     sections.push({
-                        section: App.createHomeSection({
-                            id: "latest-" + sourceId,
-                            title: getSourceNameFromId(fetchedSources, sourceId) + " (Latest)",
-                            containsMoreItems: true,
-                            type: HomeSectionType[sourceRowStyle as keyof typeof HomeSectionType]
-                        }),
-                        type: "latest",
-                        id: sourceId
-                    })
+                        id: "latest-" + sourceId,
+                        title: getSourceNameFromId(serverSources, sourceId) + " (Latest)",
+                        type: sectionTypeForStyle(sourceRowStyle),
+                    });
                 }
             }
         }
 
-        // Execute promises to fill section content
-        for (const section of sections) {
-            sectionCallback(section.section)
-
-            promises.push((async () => {
-                try {
-                    const tiles = [];
-                    let mangas: any[] = [];
-
-                    if (section.type === "updated") {
-                        const res = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_RECENT_CHAPTERS, {
-                            offset: 0,
-                            first: mangaPerRow
-                        });
-                        mangas = res.data.chapters.nodes.map((node: any) => node.manga);
-                    } else if (section.type === "category") {
-                        const res = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_CATEGORY_MANGAS, {
-                            categoryId: parseInt(String(section.id))
-                        });
-                        mangas = res.data.category.mangas.nodes;
-                    } else if (section.type === "popular" || section.type === "latest") {
-                        const res = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_SOURCE_MANGAS, {
-                            sourceId: String(section.id),
-                            type: section.type.toUpperCase(),
-                            page: 1
-                        });
-                        mangas = res.data.fetchSourceManga.mangas;
-                    }
-
-                    // De-dup (recent chapters can have duplicates)
-                    const seen = new Set<string>();
-                    for (const manga of mangas.slice(0, mangaPerRow)) {
-                        const idStr = manga.id.toString();
-                        if (seen.has(idStr)) continue;
-                        seen.add(idStr);
-
-                        tiles.push(
-                            App.createPartialSourceManga({
-                                title: manga.title,
-                                mangaId: idStr,
-                                image: manga.thumbnailUrl ? serverURL + manga.thumbnailUrl.replace(/^\//, "") : ""
-                            })
-                        )
-                    }
-
-                    section.section.items = tiles;
-                    sectionCallback(section.section);
-                } catch (e) {
-                    console.log(`Error loading section ${section.section.id}: ${e}`);
-                }
-            })())
-        }
-
-        await Promise.all(promises)
+        return sections;
     }
 
-    // View more items
-    async getViewMoreItems(homepageSectionId: string, metadata: any): Promise<PagedResults> {
-        const sourceId = homepageSectionId.split('-').pop() ?? ""
-        const type = homepageSectionId.split("-")[0]
-        const serverURL = await getServerURL(this.stateManager);
+    async getDiscoverSectionItems(
+        section: DiscoverSection,
+        metadata?: Metadata
+    ): Promise<PagedResults<DiscoverSectionItem>> {
+        const serverURL = getServerURL();
+        const sectionId = section.id;
 
-        const tiles = [];
-        let page = metadata?.page ?? 1;
-        let mangas: any[] = [];
+        if (sectionId === "unset") {
+            return {
+                items: [
+                    {
+                        type: "simpleCarouselItem",
+                        title: "Server",
+                        subtitle: "Unavailable",
+                        mangaId: "placeholder-id",
+                        imageUrl: "",
+                        contentRating: ContentRating.EVERYONE,
+                    },
+                ],
+            };
+        }
+
+        const page = getPage(metadata);
+        const items: DiscoverSectionItem[] = [];
+        let mangas: MangaTileNode[] = [];
         let hasNextPage = false;
 
-        switch (type) {
-            case "updated": {
-                const pageSize = 50;
-                const offset = (page - 1) * pageSize;
-                const res = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_RECENT_CHAPTERS, {
-                    offset,
-                    first: pageSize
-                });
-                mangas = res.data.chapters.nodes.map((node: any) => node.manga);
-                hasNextPage = res.data.chapters.pageInfo.hasNextPage;
-                break;
-            }
-            case "category": {
-                const res = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_CATEGORY_MANGAS, {
-                    categoryId: parseInt(sourceId)
-                });
-                mangas = res.data.category.mangas.nodes;
-                hasNextPage = false; // Categories don't have pages
-                break;
-            }
-            case "popular":
-            case "latest":
-            default: {
-                const res = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_SOURCE_MANGAS, {
-                    sourceId,
-                    type: type.toUpperCase(),
-                    page
-                });
-                mangas = res.data.fetchSourceManga.mangas;
-                hasNextPage = res.data.fetchSourceManga.hasNextPage;
-                break;
-            }
+        if (sectionId === "updated") {
+            const mangaPerRow = getMangaPerRow();
+            const pageSize = mangaPerRow > 0 ? mangaPerRow : DEFAULT_MANGA_PER_ROW;
+            const offset = (page - 1) * pageSize;
+            const res = await graphqlRequest(GQL_GET_RECENT_CHAPTERS, {
+                offset,
+                first: pageSize,
+            });
+            const nodes: any[] = res?.data?.chapters?.nodes ?? [];
+            mangas = nodes.map((node: any) => node.manga).filter(Boolean);
+            hasNextPage = !!res?.data?.chapters?.pageInfo?.hasNextPage;
+        } else if (sectionId.startsWith("category-")) {
+            const categoryId = sectionId.slice("category-".length);
+            const res = await graphqlRequest(GQL_GET_CATEGORY_MANGAS, {
+                categoryId: parseInt(categoryId, 10),
+            });
+            mangas = res?.data?.category?.mangas?.nodes ?? [];
+            hasNextPage = false;
+        } else if (sectionId.startsWith("popular-") || sectionId.startsWith("latest-")) {
+            const isLatest = sectionId.startsWith("latest-");
+            const sourceId = sectionId.slice(isLatest ? "latest-".length : "popular-".length);
+            const res = await graphqlRequest(GQL_GET_SOURCE_MANGAS, {
+                sourceId,
+                type: isLatest ? "LATEST" : "POPULAR",
+                page,
+            });
+            mangas = res?.data?.fetchSourceManga?.mangas ?? [];
+            hasNextPage = !!res?.data?.fetchSourceManga?.hasNextPage;
+        } else {
+            return EndOfPageResults;
         }
 
+        const itemType = discoverItemType(section.type);
         const seen = new Set<string>();
+
         for (const manga of mangas) {
-            const idStr = manga.id.toString();
-            if (seen.has(idStr)) continue;
+            const idStr = String(manga.id);
+            if (seen.has(idStr)) {
+                continue;
+            }
             seen.add(idStr);
 
-            tiles.push(
-                App.createPartialSourceManga({
-                    title: manga.title,
+            const imageUrl = imageUrlFor(serverURL, manga.thumbnailUrl);
+
+            if (itemType === "featuredCarouselItem") {
+                items.push({
+                    type: "featuredCarouselItem",
                     mangaId: idStr,
-                    image: manga.thumbnailUrl ? serverURL + manga.thumbnailUrl.replace(/^\//, "") : ""
-                })
-            )
+                    imageUrl,
+                    title: manga.title,
+                    contentRating: ContentRating.EVERYONE,
+                });
+            } else if (itemType === "prominentCarouselItem") {
+                items.push({
+                    type: "prominentCarouselItem",
+                    mangaId: idStr,
+                    imageUrl,
+                    title: manga.title,
+                    contentRating: ContentRating.EVERYONE,
+                });
+            } else {
+                items.push({
+                    type: "simpleCarouselItem",
+                    mangaId: idStr,
+                    imageUrl,
+                    title: manga.title,
+                    contentRating: ContentRating.EVERYONE,
+                });
+            }
         }
 
-        metadata = hasNextPage ? { page: page + 1 } : undefined
-        return App.createPagedResults({
-            results: tiles,
-            metadata: metadata
-        })
+        return {
+            items,
+            metadata: hasNextPage ? { page: page + 1 } : undefined,
+        };
     }
 
-    async getSearchResults(query: SearchRequest, metadata: any): Promise<PagedResults> {
-        const serverSources = await getServerSources(this.stateManager);
-        const selectedSources = await getSelectedSources(this.stateManager);
-        const meta_sources: { [key: string]: boolean } = metadata?.sources ?? {};
-        const page: number = metadata?.page ?? 1;
-        const serverURL = await getServerURL(this.stateManager);
+    async getSearchResults(
+        query: SearchQuery<Metadata>,
+        metadata: Metadata | undefined,
+        _sortingOption: SortingOption | undefined
+    ): Promise<PagedResults<SearchResultItem>> {
+        const serverSources = getServerSources();
+        const selectedSources = getSelectedSources();
+        const metaSources = getMetadataSources(metadata);
+        const page = getPage(metadata);
+        const serverURL = getServerURL();
 
-        const searchTerm = (query.title && query.title !== "") ? query.title : null;
+        const searchTerm = query.title && query.title !== "" ? query.title : null;
 
-        const tiles = []
+        const items: SearchResultItem[] = [];
         for (const source of selectedSources) {
+            if (!serverSources[String(source)]) {
+                continue;
+            }
             if (page !== 1) {
-                if (!meta_sources[source]) continue
+                if (!metaSources[source]) {
+                    continue;
+                }
             }
 
             try {
-                const result = await graphqlRequest(this.stateManager, this.requestManager, GQL_SEARCH_SOURCE, {
+                const result = await graphqlRequest(GQL_SEARCH_SOURCE, {
                     sourceId: source,
                     query: searchTerm,
-                    page
+                    page,
                 });
 
-                const fetchResult = result.data?.fetchSourceManga;
+                const fetchResult = result?.data?.fetchSourceManga;
                 if (!fetchResult) {
                     continue;
                 }
 
-                for (const manga of fetchResult.mangas) {
-                    tiles.push(
-                        App.createPartialSourceManga({
-                            title: manga.title,
-                            mangaId: String(manga.id),
-                            image: manga.thumbnailUrl ? serverURL + manga.thumbnailUrl.replace(/^\//, "") : "",
-                            subtitle: getSourceNameFromId(serverSources, source)
-                        })
-                    )
+                const mangas: MangaTileNode[] = fetchResult.mangas ?? [];
+                for (const manga of mangas) {
+                    items.push({
+                        mangaId: String(manga.id),
+                        title: manga.title,
+                        imageUrl: imageUrlFor(serverURL, manga.thumbnailUrl),
+                        subtitle: getSourceNameFromId(serverSources, source),
+                        contentRating: ContentRating.EVERYONE,
+                    });
                 }
-                meta_sources[source] = fetchResult.hasNextPage;
+                metaSources[source] = !!fetchResult.hasNextPage;
             } catch (e) {
                 console.log(`Search error for source ${source}: ${e}`);
                 continue;
             }
         }
 
-        metadata = tiles.length !== 0 ? { page: page + 1, sources: meta_sources } : undefined
-
-        return App.createPagedResults({
-            results: tiles,
-            metadata
-        })
+        return {
+            items,
+            metadata: items.length !== 0 ? { page: page + 1, sources: metaSources } : undefined,
+        };
     }
 
-    async getMangaProgress(mangaId: string): Promise<MangaProgress | undefined> {
+    async getSettingsForm(): Promise<Form> {
+        return new SettingsForm();
+    }
+
+    async getMangaProgress(sourceManga: SourceManga): Promise<MangaProgress | undefined> {
+        const mangaId = sourceManga.mangaId;
         console.log(`getting manga progress for ${mangaId}`);
-        const result = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_MANGA_FULL, {
-            id: parseInt(mangaId)
+        const result = await graphqlRequest(GQL_GET_MANGA_FULL, {
+            id: parseInt(mangaId, 10),
         });
-        const manga = result.data.manga;
+        const manga = result?.data?.manga;
 
         if (!manga?.lastReadChapter) {
-            return undefined
+            return undefined;
         }
-        return App.createMangaProgress({
-            mangaId: mangaId,
-            lastReadChapterNumber: manga.lastReadChapter.chapterNumber,
-            lastReadVolumeNumber: undefined,
-            trackedListName: undefined,
-            userRating: undefined,
-        })
+
+        const lastRead = manga.lastReadChapter;
+        const uploadDate = parseInt(lastRead.uploadDate, 10);
+        const lastReadChapter: Chapter = {
+            chapterId: String(lastRead.sourceOrder ?? 0),
+            sourceManga,
+            langCode: "en",
+            chapNum: lastRead.chapterNumber ?? 0,
+            title: lastRead.name ?? undefined,
+            publishDate: Number.isFinite(uploadDate) ? new Date(uploadDate) : undefined,
+            sortingIndex: lastRead.sourceOrder ?? undefined,
+        };
+
+        return {
+            sourceManga,
+            lastReadChapter,
+        };
     }
 
-    async getMangaProgressManagementForm(_mangaId: string): Promise<DUIForm> {
-        return App.createDUIForm({
-            sections: async () => {
-                return []
-            },
-        })
+    async getMangaProgressManagementForm(_sourceManga: SourceManga): Promise<Form> {
+        return new EmptyForm();
     }
 
-    async processChapterReadActionQueue(actionQueue: TrackerActionQueue): Promise<void> {
-        const chapterReadActions = await actionQueue.queuedChapterReadActions()
+    async processChapterReadActionQueue(
+        actions: TrackedMangaChapterReadAction[]
+    ): Promise<ChapterReadActionQueueProcessingResult> {
+        const successfulItems: string[] = [];
+        const failedItems: string[] = [];
 
-        for (const readAction of chapterReadActions) {
+        for (const action of actions) {
             try {
-                console.log(`marking mangaId ${readAction.mangaId} with sourceChapterId ${readAction.sourceChapterId} as read`)
+                const mangaId = parseInt(
+                    action.sourceManga?.mangaId ?? action.chapterMangaId,
+                    10
+                );
+                const sourceOrder = parseInt(
+                    action.readChapter?.chapterId ?? action.chapterId ?? action.chapterSourceId,
+                    10
+                );
 
-                // sourceChapterId is sourceOrder; resolve to actual chapter id
-                const chapterResult = await graphqlRequest(this.stateManager, this.requestManager, GQL_GET_CHAPTER, {
-                    mangaId: parseInt(readAction.mangaId),
-                    sourceOrder: parseInt(readAction.sourceChapterId)
-                });
-
-                const chapterNode = chapterResult.data?.chapters?.nodes?.[0];
-                if (!chapterNode) {
-                    throw new Error(`Chapter not found for manga ${readAction.mangaId} order ${readAction.sourceChapterId}`);
+                if (!Number.isFinite(mangaId) || !Number.isFinite(sourceOrder)) {
+                    throw new Error(
+                        `Invalid manga/chapter id for action ${action.id}: mangaId=${action.sourceManga?.mangaId}, chapterId=${action.readChapter?.chapterId ?? action.chapterId}`
+                    );
                 }
 
-                await graphqlRequest(this.stateManager, this.requestManager, GQL_UPDATE_CHAPTER_READ, {
-                    id: chapterNode.id
+                console.log(
+                    `marking mangaId ${mangaId} with sourceOrder ${sourceOrder} as read`
+                );
+
+                // sourceOrder resolves to actual chapter id
+                const chapterResult = await graphqlRequest(GQL_GET_CHAPTER, {
+                    mangaId,
+                    sourceOrder,
                 });
 
-                await actionQueue.discardChapterReadAction(readAction)
+                const chapterNode = chapterResult?.data?.chapters?.nodes?.[0];
+                if (!chapterNode) {
+                    throw new Error(
+                        `Chapter not found for manga ${mangaId} order ${sourceOrder}`
+                    );
+                }
+
+                await graphqlRequest(GQL_UPDATE_CHAPTER_READ, {
+                    id: chapterNode.id,
+                });
+
+                successfulItems.push(action.id);
             } catch (error) {
-                console.log(`Error in processChapterReadActionQueue: ${error}`)
-                await actionQueue.retryChapterReadAction(readAction)
+                console.log(`Error in processChapterReadActionQueue: ${error}`);
+                failedItems.push(action.id);
             }
         }
+
+        return {
+            successfulItems,
+            failedItems,
+        };
     }
 }

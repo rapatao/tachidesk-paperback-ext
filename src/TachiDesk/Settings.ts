@@ -1,10 +1,15 @@
 import {
-    DUIButton,
-    DUINavigationButton,
-    DUISelect,
-    RequestManager,
-    SourceStateManager
-} from "@paperback/types"
+    ButtonRow,
+    Form,
+    InputRow,
+    LabelRow,
+    NavigationRow,
+    Section,
+    SelectRow,
+    StepperRow,
+    ToggleRow,
+    type FormSectionElement,
+} from "@paperback/types";
 
 import {
     DEFAULT_SERVER_SOURCE,
@@ -33,7 +38,7 @@ import {
     getUpdatedRowState,
     getUpdatedRowStyle,
     getUsername,
-    resetSettings,
+    resetSettings as resetAllSettings,
     rowStyles,
     setAuthState,
     setCategoryRowState,
@@ -52,384 +57,448 @@ import {
     setUpdatedRowStyle,
     setUsername,
     styleResolver,
-    testRequest
-} from "./Common"
+    testGraphQL,
+} from "./Common.js";
 
 // ---------------------------------------------------------------------------
 // Server settings page (URL + Auth)
 // ---------------------------------------------------------------------------
-export const serverAddressSettings = (stateManager: SourceStateManager, requestManager: RequestManager): DUINavigationButton => {
-    return App.createDUINavigationButton({
-        id: "serverSettings",
-        label: "Server Settings",
-        form: App.createDUIForm({
-            onSubmit: async () => {
-                await setServerURL(stateManager, await getServerURL(stateManager), false)
+export class ServerSettingsForm extends Form {
+    serverURL = getServerURL();
+    authEnabled = getAuthState();
+    username = getUsername();
+    password = getPassword();
+    testResult = "Click on the button!";
 
-                try {
-                    const serverSources = await fetchServerSources(stateManager, requestManager)
-                    const serverCategories = await fetchServerCategories(stateManager, requestManager)
-                    await setServerSources(stateManager, serverSources)
-                    await setServerCategories(stateManager, serverCategories)
-                } catch (e) {
-                    console.log(`Server settings submit failed: ${e}`)
-                    throw new Error(`Failed to fetch server. ${e instanceof Error ? e.message : ''}`)
-                }
-            },
-            sections: async () => {
-                let testResults = "Click on the button!"
-                return [
-                    App.createDUISection({
-                        id: "urlSection",
-                        header: "Server Address",
-                        isHidden: false,
-                        rows: async () => [
-                            App.createDUIInputField({
-                                id: "urlInputField",
-                                label: "Server URL",
-                                value: App.createDUIBinding({
-                                    async get() {
-                                        return await getServerURL(stateManager)
-                                    },
-                                    async set(newValue) {
-                                        await setServerURL(stateManager, newValue, true)
-                                    }
-                                })
-                            }),
-                            App.createDUIButton({
-                                id: "testServerButton",
-                                label: "Test Server",
-                                onTap: async () => {
-                                    console.log('Testing server');
-                                    try {
-                                        const value = await testRequest(stateManager, requestManager)
-                                        if (value instanceof Error) {
-                                            testResults = `Error: ${value.message}`
-                                        } else {
-                                            testResults = `Response: ${JSON.stringify(value)}`
-                                        }
-                                    } catch (e) {
-                                        testResults = `Error: ${e instanceof Error ? e.message : String(e)}`
-                                    }
-                                    console.log(`Test results: ${testResults}`)
-                                }
-                            }),
-                            App.createDUILabel({
-                                id: "test_label",
-                                label: testResults,
-                            })
-                        ]
-                    }),
-                    App.createDUISection({
-                        id: "authSettings",
-                        header: "Authorization",
-                        isHidden: false,
-                        rows: async () => [
-                            App.createDUISwitch({
-                                id: "authStateSwitch",
-                                label: "Enabled",
-                                value: App.createDUIBinding({
-                                    async get() {
-                                        return await getAuthState(stateManager)
-                                    },
-                                    async set(newValue) {
-                                        await setAuthState(stateManager, newValue as boolean)
-                                    }
-                                })
-                            }),
-                            App.createDUIInputField({
-                                id: "UsernameInputField",
-                                label: "Username",
-                                value: App.createDUIBinding({
-                                    async get() {
-                                        return await getUsername(stateManager)
-                                    },
-                                    async set(newValue) {
-                                        await setUsername(stateManager, newValue as string)
-                                    }
-                                })
-                            }),
-                            App.createDUISecureInputField({
-                                id: "passwordInputField",
-                                label: "Password",
-                                value: App.createDUIBinding({
-                                    async get() {
-                                        return await getPassword(stateManager)
-                                    },
-                                    async set(newValue) {
-                                        await setPassword(stateManager, newValue as string)
-                                    }
-                                })
-                            })
-                        ]
-                    })
-                ]
+    override requiresExplicitSubmission: boolean = true;
+
+    async serverURLDidChange(newValue: string): Promise<void> {
+        this.serverURL = newValue;
+        setServerURL(newValue, true);
+    }
+
+    async authEnabledDidChange(newValue: boolean): Promise<void> {
+        this.authEnabled = newValue;
+        setAuthState(newValue);
+    }
+
+    async usernameDidChange(newValue: string): Promise<void> {
+        this.username = newValue;
+        setUsername(newValue);
+    }
+
+    async passwordDidChange(newValue: string): Promise<void> {
+        this.password = newValue;
+        setPassword(newValue);
+    }
+
+    async testServer(): Promise<void> {
+        console.log("Testing server");
+        try {
+            const value = await testGraphQL();
+            if (value instanceof Error) {
+                this.testResult = `Error: ${value.message}`;
+            } else {
+                this.testResult = `Response: ${JSON.stringify(value)}`;
             }
-        })
-    })
+        } catch (e) {
+            this.testResult = `Error: ${e instanceof Error ? e.message : String(e)}`;
+        }
+        console.log(`Test results: ${this.testResult}`);
+        this.reloadForm();
+    }
+
+    override async formDidSubmit(): Promise<void> {
+        setServerURL(this.serverURL, false);
+        this.serverURL = getServerURL();
+
+        try {
+            const serverSources = await fetchServerSources();
+            const serverCategories = await fetchServerCategories();
+            setServerSources(serverSources);
+            setServerCategories(serverCategories);
+        } catch (e) {
+            console.log(`Server settings submit failed: ${e}`);
+            throw new Error(
+                `Failed to fetch server. ${e instanceof Error ? e.message : ""}`
+            );
+        }
+    }
+
+    override getSections(): FormSectionElement<unknown>[] {
+        return [
+            Section(
+                { id: "urlSection", header: "Server Address" },
+                [
+                    InputRow("urlInputField", {
+                        title: "Server URL",
+                        value: this.serverURL,
+                        onValueChange: Application.Selector(
+                            this as ServerSettingsForm,
+                            "serverURLDidChange"
+                        ),
+                    }),
+                    ButtonRow("testServerButton", {
+                        title: "Test Server",
+                        onSelect: Application.Selector(
+                            this as ServerSettingsForm,
+                            "testServer"
+                        ),
+                    }),
+                    LabelRow("testLabel", {
+                        title: this.testResult,
+                    }),
+                ]
+            ),
+            Section(
+                { id: "authSettings", header: "Authorization" },
+                [
+                    ToggleRow("authStateSwitch", {
+                        title: "Enabled",
+                        value: this.authEnabled,
+                        onValueChange: Application.Selector(
+                            this as ServerSettingsForm,
+                            "authEnabledDidChange"
+                        ),
+                    }),
+                    InputRow("usernameInputField", {
+                        title: "Username",
+                        value: this.username,
+                        onValueChange: Application.Selector(
+                            this as ServerSettingsForm,
+                            "usernameDidChange"
+                        ),
+                    }),
+                    InputRow("passwordInputField", {
+                        title: "Password",
+                        value: this.password,
+                        isSecureEntry: true,
+                        onValueChange: Application.Selector(
+                            this as ServerSettingsForm,
+                            "passwordDidChange"
+                        ),
+                    }),
+                ]
+            ),
+        ];
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Homepage settings page
 // ---------------------------------------------------------------------------
-export const HomepageSettings = (stateManager: SourceStateManager, _requestManager: RequestManager): DUINavigationButton => {
-    return App.createDUINavigationButton({
-        id: "homepageSettings",
-        label: "Homepage Settings",
-        form: App.createDUIForm({
-            sections: async () => {
-                return [
-                    App.createDUISection({
-                        id: "mangaPerRowSection",
-                        header: "Manga Per Row",
-                        isHidden: false,
-                        rows: async () => [
-                            App.createDUIStepper({
-                                id: "mangaPerRowStepper",
-                                label: "",
-                                min: 0,
-                                value: App.createDUIBinding({
-                                    async get() {
-                                        return await getMangaPerRow(stateManager)
-                                    },
-                                    async set(newValue) {
-                                        await setMangaPerRow(stateManager, newValue)
-                                    }
-                                })
-                            })
-                        ]
-                    }),
-                    App.createDUISection({
-                        id: "updatedRowSection",
-                        header: "Updated Feed",
-                        isHidden: false,
-                        rows: async () => [
-                            App.createDUISwitch({
-                                id: "updatedRowStateSwitch",
-                                label: "Show",
-                                value: App.createDUIBinding({
-                                    async get() {
-                                        return await getUpdatedRowState(stateManager)
-                                    },
-                                    async set(newValue) {
-                                        await setUpdatedRowState(stateManager, newValue)
-                                    }
-                                })
-                            }),
-                            App.createDUISelect({
-                                id: "updatedRowStyleSelect",
-                                label: "Style",
-                                options: rowStyles,
-                                allowsMultiselect: false,
-                                value: App.createDUIBinding({
-                                    async get() {
-                                        return await getUpdatedRowStyle(stateManager)
-                                    },
-                                    async set(newValue) {
-                                        await setUpdatedRowStyle(stateManager, newValue)
-                                    }
-                                }),
-                                labelResolver: async (option) => styleResolver(option),
-                            })
-                        ]
-                    }),
-                    App.createDUISection({
-                        id: "categoryRowSection",
-                        header: "Library Categories",
-                        isHidden: false,
-                        rows: async () => [
-                            App.createDUISwitch({
-                                id: "categoryRowStateSwitch",
-                                label: "Show",
-                                value: App.createDUIBinding({
-                                    async get() {
-                                        return await getCategoryRowState(stateManager)
-                                    },
-                                    async set(newValue) {
-                                        await setCategoryRowState(stateManager, newValue)
-                                    }
-                                })
-                            }),
-                            App.createDUISelect({
-                                id: "categoryRowStyleSelect",
-                                label: "Style",
-                                options: rowStyles,
-                                allowsMultiselect: false,
-                                value: App.createDUIBinding({
-                                    async get() {
-                                        return await getCategoryRowStyle(stateManager)
-                                    },
-                                    async set(newValue) {
-                                        await setCategoryRowStyle(stateManager, newValue)
-                                    }
-                                }),
-                                labelResolver: async (option) => styleResolver(option),
-                            }),
-                        ]
-                    }),
-                    App.createDUISection({
-                        id: "sourceRowSection",
-                        header: "Sources",
-                        isHidden: false,
-                        rows: async () => [
-                            App.createDUISwitch({
-                                id: "sourceRowStateSwitch",
-                                label: "Show",
-                                value: App.createDUIBinding({
-                                    async get() {
-                                        return await getSourceRowState(stateManager)
-                                    },
-                                    async set(newValue) {
-                                        await setSourceRowState(stateManager, newValue)
-                                    }
-                                })
-                            }),
-                            App.createDUISelect({
-                                id: "sourceRowStyleSelect",
-                                label: "Style",
-                                options: rowStyles,
-                                allowsMultiselect: false,
-                                value: App.createDUIBinding({
-                                    async get() {
-                                        return await getSourceRowStyle(stateManager)
-                                    },
-                                    async set(newValue) {
-                                        await setSourceRowStyle(stateManager, newValue)
-                                    }
-                                }),
-                                labelResolver: async (option) => styleResolver(option),
-                            }),
-                        ]
-                    })
-                ]
-            }
-        })
-    })
-}
+export class HomepageSettingsForm extends Form {
+    mangaPerRow = getMangaPerRow();
+    updatedRowState = getUpdatedRowState();
+    categoryRowState = getCategoryRowState();
+    sourceRowState = getSourceRowState();
+    updatedRowStyle = getUpdatedRowStyle()[0] ?? "singleRowNormal";
+    categoryRowStyle = getCategoryRowStyle()[0] ?? "singleRowNormal";
+    sourceRowStyle = getSourceRowStyle()[0] ?? "singleRowNormal";
 
-// ---------------------------------------------------------------------------
-// Category selection
-// All getters read fresh from stateManager each time -> no captured closures,
-// fixes "JSManagedValue was released" when the select is re-rendered.
-// ---------------------------------------------------------------------------
-export const categoriesSettings = async (stateManager: SourceStateManager, _requestManager: RequestManager): Promise<DUISelect> => {
-    const serverCategories = await getServerCategories(stateManager);
-    const selected = await getSelectedCategories(stateManager);
-
-    const known = getCategoriesIds(serverCategories);
-    const missedSelected = selected.filter((id) => !known.includes(id));
-    const options = known.concat(missedSelected);
-
-    return App.createDUISelect({
-        id: "CategoriesSelection",
-        label: "Categories",
-        allowsMultiselect: true,
-        options,
-        labelResolver: async (option) => {
-            // Read fresh inside the callback so we don't hold a captured ref
-            const cats = await getServerCategories(stateManager);
-            return getCategoryNameFromId(cats, option) ?? "";
-        },
-        value: App.createDUIBinding({
-            async get() {
-                return await getSelectedCategories(stateManager)
-            },
-            async set(newValue) {
-                await setSelectedCategories(stateManager, newValue)
-            }
-        }),
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Source selection
-// ---------------------------------------------------------------------------
-export const sourceSettings = async (stateManager: SourceStateManager, _requestManager: RequestManager): Promise<DUISelect> => {
-    const serverSources = await getServerSources(stateManager);
-    const selectedLanguages = await getSelectedLanguages(stateManager);
-    const selectedSources = await getSelectedSources(stateManager);
-
-    // Filter sources by selected languages
-    const filtered = Object.keys(serverSources).filter((key) => {
-        const source = serverSources[key] ?? DEFAULT_SERVER_SOURCE;
-        return selectedLanguages.includes(source.lang);
-    });
-
-    // Add any selected sources that aren't in the filtered list (so users can deselect them)
-    const knownIds = getSourcesIds(serverSources);
-    const missedSelected = selectedSources.filter((id) => !knownIds.includes(id) || !filtered.includes(id));
-
-    // Deduplicate while preserving order
-    const seen = new Set<string>();
-    const options: string[] = [];
-    for (const id of [...filtered, ...missedSelected]) {
-        if (!seen.has(id)) {
-            seen.add(id);
-            options.push(id);
-        }
+    async mangaPerRowDidChange(newValue: number): Promise<void> {
+        this.mangaPerRow = newValue;
+        setMangaPerRow(newValue);
     }
 
-    return App.createDUISelect({
-        id: "SourcesSelection",
-        label: "Sources",
-        allowsMultiselect: true,
-        options,
-        labelResolver: async (option) => {
-            const sources = await getServerSources(stateManager);
-            return getSourceNameFromId(sources, option);
-        },
-        value: App.createDUIBinding({
-            async get() {
-                return await getSelectedSources(stateManager)
-            },
-            async set(newValue) {
-                await setSelectedSources(stateManager, newValue)
-            }
-        })
-    })
+    async updatedRowStateDidChange(newValue: boolean): Promise<void> {
+        this.updatedRowState = newValue;
+        setUpdatedRowState(newValue);
+    }
+
+    async categoryRowStateDidChange(newValue: boolean): Promise<void> {
+        this.categoryRowState = newValue;
+        setCategoryRowState(newValue);
+    }
+
+    async sourceRowStateDidChange(newValue: boolean): Promise<void> {
+        this.sourceRowState = newValue;
+        setSourceRowState(newValue);
+    }
+
+    async updatedRowStyleDidChange(newValue: string[]): Promise<void> {
+        const style = newValue[0] ?? this.updatedRowStyle;
+        this.updatedRowStyle = style;
+        setUpdatedRowStyle([style]);
+    }
+
+    async categoryRowStyleDidChange(newValue: string[]): Promise<void> {
+        const style = newValue[0] ?? this.categoryRowStyle;
+        this.categoryRowStyle = style;
+        setCategoryRowStyle([style]);
+    }
+
+    async sourceRowStyleDidChange(newValue: string[]): Promise<void> {
+        const style = newValue[0] ?? this.sourceRowStyle;
+        this.sourceRowStyle = style;
+        setSourceRowStyle([style]);
+    }
+
+    private styleItems(): { id: string; title: string }[] {
+        return rowStyles.map((style) => ({
+            id: style,
+            title: styleResolver(style),
+        }));
+    }
+
+    override getSections(): FormSectionElement<unknown>[] {
+        const styleItems = this.styleItems();
+
+        return [
+            Section(
+                { id: "mangaPerRowSection", header: "Manga Per Row" },
+                [
+                    StepperRow("mangaPerRowStepper", {
+                        title: "Manga Per Row",
+                        value: Math.max(this.mangaPerRow, 1),
+                        minValue: 1,
+                        maxValue: 100,
+                        stepValue: 1,
+                        loopOver: false,
+                        onValueChange: Application.Selector(
+                            this as HomepageSettingsForm,
+                            "mangaPerRowDidChange"
+                        ),
+                    }),
+                ]
+            ),
+            Section(
+                { id: "updatedRowSection", header: "Updated Feed" },
+                [
+                    ToggleRow("updatedRowStateSwitch", {
+                        title: "Show",
+                        value: this.updatedRowState,
+                        onValueChange: Application.Selector(
+                            this as HomepageSettingsForm,
+                            "updatedRowStateDidChange"
+                        ),
+                    }),
+                    SelectRow("updatedRowStyleSelect", {
+                        title: "Style",
+                        items: styleItems,
+                        value: [this.updatedRowStyle],
+                        layout: "list",
+                        minItemCount: 1,
+                        maxItemCount: 1,
+                        onValueChange: Application.Selector(
+                            this as HomepageSettingsForm,
+                            "updatedRowStyleDidChange"
+                        ),
+                    }),
+                ]
+            ),
+            Section(
+                { id: "categoryRowSection", header: "Library Categories" },
+                [
+                    ToggleRow("categoryRowStateSwitch", {
+                        title: "Show",
+                        value: this.categoryRowState,
+                        onValueChange: Application.Selector(
+                            this as HomepageSettingsForm,
+                            "categoryRowStateDidChange"
+                        ),
+                    }),
+                    SelectRow("categoryRowStyleSelect", {
+                        title: "Style",
+                        items: styleItems,
+                        value: [this.categoryRowStyle],
+                        layout: "list",
+                        minItemCount: 1,
+                        maxItemCount: 1,
+                        onValueChange: Application.Selector(
+                            this as HomepageSettingsForm,
+                            "categoryRowStyleDidChange"
+                        ),
+                    }),
+                ]
+            ),
+            Section(
+                { id: "sourceRowSection", header: "Sources" },
+                [
+                    ToggleRow("sourceRowStateSwitch", {
+                        title: "Show",
+                        value: this.sourceRowState,
+                        onValueChange: Application.Selector(
+                            this as HomepageSettingsForm,
+                            "sourceRowStateDidChange"
+                        ),
+                    }),
+                    SelectRow("sourceRowStyleSelect", {
+                        title: "Style",
+                        items: styleItems,
+                        value: [this.sourceRowStyle],
+                        layout: "list",
+                        minItemCount: 1,
+                        maxItemCount: 1,
+                        onValueChange: Application.Selector(
+                            this as HomepageSettingsForm,
+                            "sourceRowStyleDidChange"
+                        ),
+                    }),
+                ]
+            ),
+        ];
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Language selection
+// Root settings form
 // ---------------------------------------------------------------------------
-export const languageSettings = async (stateManager: SourceStateManager): Promise<DUISelect> => {
-    const serverLangs = await getServerLanguages(stateManager);
-    const options = getLanguageCodes().concat(serverLangs);
+export class SettingsForm extends Form {
+    serverSettingsForm = new ServerSettingsForm();
+    homepageSettingsForm = new HomepageSettingsForm();
 
-    // Deduplicate
-    const seen = new Set<string>();
-    const uniqueOptions = options.filter((l) => {
-        if (seen.has(l)) return false;
-        seen.add(l);
-        return true;
-    });
+    private categoryItems(): { id: string; title: string }[] {
+        const serverCategories = getServerCategories();
+        const selected = getSelectedCategories();
+        const known = getCategoriesIds(serverCategories);
+        const missedSelected = selected.filter((id) => !known.includes(id));
 
-    return App.createDUISelect({
-        id: "languageSelection",
-        label: "Languages",
-        allowsMultiselect: true,
-        options: uniqueOptions,
-        labelResolver: async (option) => getLanguageName(option),
-        value: App.createDUIBinding({
-            async get() {
-                return await getSelectedLanguages(stateManager)
-            },
-            async set(newValue) {
-                await setSelectedLanguages(stateManager, newValue)
+        return [...known, ...missedSelected].map((id) => ({
+            id,
+            title: getCategoryNameFromId(serverCategories, id),
+        }));
+    }
+
+    private languageItems(): { id: string; title: string }[] {
+        const options = getLanguageCodes().concat(getServerLanguages());
+        const seen = new Set<string>();
+        const items: { id: string; title: string }[] = [];
+        for (const code of options) {
+            if (seen.has(code)) {
+                continue;
             }
-        }),
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Reset settings button
-// ---------------------------------------------------------------------------
-export const resetSettingsButton = async (stateManager: SourceStateManager): Promise<DUIButton> => {
-    return App.createDUIButton({
-        id: "resetSettingsButton",
-        label: "Reset Settings",
-        onTap: async () => {
-            await resetSettings(stateManager)
+            seen.add(code);
+            items.push({
+                id: code,
+                title: getLanguageName(code),
+            });
         }
-    })
+        return items;
+    }
+
+    private sourceItems(): { id: string; title: string }[] {
+        const serverSources = getServerSources();
+        const selectedLanguages = getSelectedLanguages();
+        const selectedSources = getSelectedSources();
+
+        // Filter sources by selected languages
+        const filtered = Object.keys(serverSources).filter((key) => {
+            const source = serverSources[key] ?? DEFAULT_SERVER_SOURCE;
+            return selectedLanguages.includes(source.lang);
+        });
+
+        // Add any selected sources that aren't in the filtered list (so users can deselect them)
+        const knownIds = getSourcesIds(serverSources);
+        const missedSelected = selectedSources.filter(
+            (id) => !knownIds.includes(id) || !filtered.includes(id)
+        );
+
+        // Deduplicate while preserving order
+        const seen = new Set<string>();
+        const ids: string[] = [];
+        for (const id of [...filtered, ...missedSelected]) {
+            if (!seen.has(id)) {
+                seen.add(id);
+                ids.push(id);
+            }
+        }
+
+        return ids.map((id) => ({
+            id,
+            title: getSourceNameFromId(serverSources, id),
+        }));
+    }
+
+    async categoriesDidChange(newValue: string[]): Promise<void> {
+        setSelectedCategories(newValue);
+    }
+
+    async languagesDidChange(newValue: string[]): Promise<void> {
+        setSelectedLanguages(newValue);
+        this.reloadForm();
+    }
+
+    async sourcesDidChange(newValue: string[]): Promise<void> {
+        setSelectedSources(newValue);
+    }
+
+    async resetSettings(): Promise<void> {
+        resetAllSettings();
+        this.serverSettingsForm = new ServerSettingsForm();
+        this.homepageSettingsForm = new HomepageSettingsForm();
+        this.reloadForm();
+    }
+
+    override getSections(): FormSectionElement<unknown>[] {
+        const categoryItems = this.categoryItems();
+        const languageItems = this.languageItems();
+        const sourceItems = this.sourceItems();
+
+        return [
+            Section(
+                {
+                    id: "server",
+                    footer:
+                        "IMPORTANT NOTE: settings are more stable if you wait for your homepage section to load.",
+                },
+                [
+                    NavigationRow("serverSettings", {
+                        title: "Server Settings",
+                        form: this.serverSettingsForm,
+                    }),
+                ]
+            ),
+            Section("homepage", [
+                NavigationRow("homepageSettings", {
+                    title: "Homepage Settings",
+                    form: this.homepageSettingsForm,
+                }),
+            ]),
+            Section("selection", [
+                SelectRow("CategoriesSelection", {
+                    title: "Categories",
+                    items: categoryItems,
+                    value: getSelectedCategories(),
+                    layout: "list",
+                    minItemCount: 0,
+                    maxItemCount: Math.max(categoryItems.length, 1),
+                    onValueChange: Application.Selector(
+                        this as SettingsForm,
+                        "categoriesDidChange"
+                    ),
+                }),
+                SelectRow("languageSelection", {
+                    title: "Languages",
+                    items: languageItems,
+                    value: getSelectedLanguages(),
+                    layout: "list",
+                    minItemCount: 0,
+                    maxItemCount: Math.max(languageItems.length, 1),
+                    onValueChange: Application.Selector(
+                        this as SettingsForm,
+                        "languagesDidChange"
+                    ),
+                }),
+                SelectRow("SourcesSelection", {
+                    title: "Sources",
+                    items: sourceItems,
+                    value: getSelectedSources(),
+                    layout: "list",
+                    minItemCount: 0,
+                    maxItemCount: Math.max(sourceItems.length, 1),
+                    onValueChange: Application.Selector(
+                        this as SettingsForm,
+                        "sourcesDidChange"
+                    ),
+                }),
+            ]),
+            Section("reset", [
+                ButtonRow("resetSettingsButton", {
+                    title: "Reset Settings",
+                    onSelect: Application.Selector(this as SettingsForm, "resetSettings"),
+                }),
+            ]),
+        ];
+    }
 }

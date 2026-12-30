@@ -1,18 +1,9 @@
 import {
-    RequestManager,
-    SourceStateManager
-} from '@paperback/types'
-
-export function serverUnavailableMangaTiles() {
-    return [
-        App.createPartialSourceManga({
-            title: "Server",
-            image: "",
-            mangaId: "placeholder-id",
-            subtitle: "Unavailable"
-        })
-    ]
-}
+    BasicRateLimiter,
+    PaperbackInterceptor,
+    type Request,
+    type Response,
+} from "@paperback/types"
 
 // StateManager Keys
 export const SERVER_URL_KEY = "serverURL";
@@ -156,179 +147,164 @@ export interface tachiSources {
     "isNsfw": boolean,
     "displayName": string
 }
-
-export interface tachiManga {
-    "id": number,
-    "sourceId": string,
-    "url": string,
-    "title": string,
-    "thumbnailUrl": string,
-    "thumbnailUrlLastFetched": number,
-    "initialized": boolean,
-    "artist": string,
-    "author": string,
-    "description": string,
-    "genre": string[],
-    "status": string,
-    "inLibrary": boolean,
-    "inLibraryAt": number,
-    "source": tachiSources,
-    "meta": any,
-    "realUrl": string,
-    "lastFetchedAt": number,
-    "chaptersLastFetchedAt": number,
-    "updateStrategy": string,
-    "freshData": boolean,
-    "unreadCount": number,
-    "downloadCount": number,
-    "chapterCount": number,
-    "lastReadAt": number,
-    "lastChapterRead"?: tachiChapter,
-    "age": number,
-    "chaptersAge": number
-}
-
-export interface tachiChapter {
-    "id": number,
-    "url": string,
-    "name": string,
-    "uploadDate": number,
-    "chapterNumber": number,
-    "scanlator": string,
-    "mangaId": number,
-    "read": boolean,
-    "bookmarked": boolean,
-    "lastPageRead": number,
-    "lastReadAt": number,
-    "index": number,
-    "fetchedAt": number,
-    "realUrl": string,
-    "downloaded": boolean,
-    "pageCount": number,
-    "chapterCount": number,
-    "meta": any
-}
 // ! Query Interfaces End
 
 // ! Reset Settings Begin
-export async function resetSettings(stateManager: SourceStateManager) {
-    await stateManager.store(SERVER_URL_KEY, DEFAULT_SERVER_URL)
-    await stateManager.store(SERVER_API_KEY, DEFAULT_SERVER_API)
-    await stateManager.store(SERVER_GRAPHQL_KEY, DEFAULT_SERVER_GRAPHQL)
-    await stateManager.store(AUTH_STATE_KEY, DEFAULT_AUTH_STATE)
-    await stateManager.keychain.store(AUTH_STRING_KEY, DEFAULT_AUTH_STRING)
-    await stateManager.store(USERNAME_KEY, DEFAULT_USERNAME)
-    await stateManager.keychain.store(PASSWORD_KEY, DEFAULT_PASSWORD)
-    await stateManager.store(SERVER_CATEGORIES_KEY, DEFAULT_SERVER_CATEGORIES)
-    await stateManager.store(SELECTED_CATEGORIES_KEY, DEFAULT_SELECTED_CATEGORIES)
-    await stateManager.store(SERVER_SOURCES_KEY, DEFAULT_SERVER_SOURCES)
-    await stateManager.store(SELECTED_SOURCES_KEY, DEFAULT_SELECTED_SOURCES)
-    await stateManager.store(MANGA_PER_ROW_KEY, DEFAULT_MANGA_PER_ROW)
-    await stateManager.store(UPDATED_ROW_STATE_KEY, DEFAULT_UPDATED_ROW_STATE)
-    await stateManager.store(CATEGORY_ROW_STATE_KEY, DEFAULT_CATEGORY_ROW_STATE)
-    await stateManager.store(SOURCE_ROW_STATE_KEY, DEFAULT_SOURCE_ROW_STATE)
-    await stateManager.store(UPDATED_ROW_STYLE_KEY, DEFAULT_UPDATED_ROW_STYLE)
-    await stateManager.store(CATEGORY_ROW_STYLE_KEY, DEFAULT_CATEGORY_ROW_STYLE)
-    await stateManager.store(SOURCE_ROW_STYLE_KEY, DEFAULT_SOURCE_ROW_STYLE)
-    await stateManager.store(SELECTED_LANGUAGES_KEY, DEFAULT_SELECTED_LANGUAGES)
+export function resetSettings() {
+    Application.setState(DEFAULT_SERVER_URL, SERVER_URL_KEY)
+    Application.setState(DEFAULT_SERVER_API, SERVER_API_KEY)
+    Application.setState(DEFAULT_SERVER_GRAPHQL, SERVER_GRAPHQL_KEY)
+    Application.setState(DEFAULT_AUTH_STATE, AUTH_STATE_KEY)
+    Application.setSecureState(DEFAULT_AUTH_STRING, AUTH_STRING_KEY)
+    Application.setState(DEFAULT_USERNAME, USERNAME_KEY)
+    Application.setSecureState(DEFAULT_PASSWORD, PASSWORD_KEY)
+    Application.setState(DEFAULT_SERVER_CATEGORIES, SERVER_CATEGORIES_KEY)
+    Application.setState(DEFAULT_SELECTED_CATEGORIES, SELECTED_CATEGORIES_KEY)
+    Application.setState(DEFAULT_SERVER_SOURCES, SERVER_SOURCES_KEY)
+    Application.setState(DEFAULT_SELECTED_SOURCES, SELECTED_SOURCES_KEY)
+    Application.setState(DEFAULT_MANGA_PER_ROW, MANGA_PER_ROW_KEY)
+    Application.setState(DEFAULT_UPDATED_ROW_STATE, UPDATED_ROW_STATE_KEY)
+    Application.setState(DEFAULT_CATEGORY_ROW_STATE, CATEGORY_ROW_STATE_KEY)
+    Application.setState(DEFAULT_SOURCE_ROW_STATE, SOURCE_ROW_STATE_KEY)
+    Application.setState(DEFAULT_UPDATED_ROW_STYLE, UPDATED_ROW_STYLE_KEY)
+    Application.setState(DEFAULT_CATEGORY_ROW_STYLE, CATEGORY_ROW_STYLE_KEY)
+    Application.setState(DEFAULT_SOURCE_ROW_STYLE, SOURCE_ROW_STYLE_KEY)
+    Application.setState(DEFAULT_SELECTED_LANGUAGES, SELECTED_LANGUAGES_KEY)
 }
 // ! Reset Settings End
 
 // ! Server URL start
-export async function setServerURL(stateManager: SourceStateManager, url: string, typed = false) {
+export function setServerURL(url: string, typed = false) {
     if (!typed) {
         url = url == "" ? DEFAULT_SERVER_URL : url
         url = url.slice(-1) === '/' ? url : url + "/"
     } else {
         // Even while typing, normalize trailing slash for the graphql/api keys
         const normalized = url.slice(-1) === '/' ? url : url + "/"
-        await stateManager.store(SERVER_API_KEY, normalized + DEFAULT_API_ENDPOINT)
-        await stateManager.store(SERVER_GRAPHQL_KEY, normalized + DEFAULT_GRAPHQL_ENDPOINT)
-        await stateManager.store(SERVER_URL_KEY, url)
+        Application.setState(normalized + DEFAULT_API_ENDPOINT, SERVER_API_KEY)
+        Application.setState(normalized + DEFAULT_GRAPHQL_ENDPOINT, SERVER_GRAPHQL_KEY)
+        Application.setState(url, SERVER_URL_KEY)
         return
     }
-    await stateManager.store(SERVER_URL_KEY, url)
-    await stateManager.store(SERVER_API_KEY, url + DEFAULT_API_ENDPOINT)
-    await stateManager.store(SERVER_GRAPHQL_KEY, url + DEFAULT_GRAPHQL_ENDPOINT)
+    Application.setState(url, SERVER_URL_KEY)
+    Application.setState(url + DEFAULT_API_ENDPOINT, SERVER_API_KEY)
+    Application.setState(url + DEFAULT_GRAPHQL_ENDPOINT, SERVER_GRAPHQL_KEY)
 }
 
-export async function getServerURL(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(SERVER_URL_KEY) as string | undefined) ?? DEFAULT_SERVER_URL
+export function getServerURL(): string {
+    const url = (Application.getState(SERVER_URL_KEY) as string | undefined) ?? DEFAULT_SERVER_URL
+    if (url === "") {
+        return DEFAULT_SERVER_URL
+    }
+    return url.slice(-1) === "/" ? url : url + "/"
 }
 
-export async function getServerAPI(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(SERVER_API_KEY) as string | undefined) ?? DEFAULT_SERVER_API
+export function getServerGraphQL(): string {
+    return (Application.getState(SERVER_GRAPHQL_KEY) as string | undefined)
+        ?? (getServerURL() + DEFAULT_GRAPHQL_ENDPOINT)
 }
-
-export async function getServerGraphQL(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(SERVER_GRAPHQL_KEY) as string | undefined)
-        ?? ((await getServerURL(stateManager)) + DEFAULT_GRAPHQL_ENDPOINT)
-}
-// !Server URL End
+// ! Server URL End
 
 // ! Authentication start
-export async function setAuthState(stateManager: SourceStateManager, state: boolean) {
-    await stateManager.store(AUTH_STATE_KEY, state)
+export function setAuthState(state: boolean) {
+    Application.setState(state, AUTH_STATE_KEY)
 }
 
-export async function getAuthState(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(AUTH_STATE_KEY) as boolean | undefined) ?? DEFAULT_AUTH_STATE
+export function getAuthState(): boolean {
+    return (Application.getState(AUTH_STATE_KEY) as boolean | undefined) ?? DEFAULT_AUTH_STATE
 }
 
-export async function setAuthString(stateManager: SourceStateManager) {
-    let username = await getUsername(stateManager);
-    let password = await getPassword(stateManager);
+function setAuthString() {
+    const username = getUsername();
+    const password = getPassword();
 
-    let authString = 'Basic ' + Buffer.from(username + ':' + password, 'binary').toString('base64');
-    await stateManager.keychain.store(AUTH_STRING_KEY, authString);
+    const authString = 'Basic ' + (Application.base64Encode(username + ':' + password) as string);
+    Application.setSecureState(authString, AUTH_STRING_KEY);
 }
 
-export async function getAuthString(stateManager: SourceStateManager) {
-    return (await stateManager.keychain.retrieve(AUTH_STRING_KEY) as string | undefined) ?? DEFAULT_AUTH_STRING;
+export function getAuthString(): string {
+    return (Application.getSecureState(AUTH_STRING_KEY) as string | undefined) ?? DEFAULT_AUTH_STRING;
 }
 
-export async function setUsername(stateManager: SourceStateManager, username: string) {
-    await stateManager.store(USERNAME_KEY, username);
-    await setAuthString(stateManager)
+export function setUsername(username: string) {
+    Application.setState(username, USERNAME_KEY);
+    setAuthString()
 }
 
-export async function getUsername(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(USERNAME_KEY) as string | undefined) ?? DEFAULT_USERNAME;
+export function getUsername(): string {
+    return (Application.getState(USERNAME_KEY) as string | undefined) ?? DEFAULT_USERNAME;
 }
 
-export async function setPassword(stateManager: SourceStateManager, password: string) {
-    await stateManager.keychain.store(PASSWORD_KEY, password);
-    await setAuthString(stateManager);
+export function setPassword(password: string) {
+    Application.setSecureState(password, PASSWORD_KEY);
+    setAuthString();
 }
 
-export async function getPassword(stateManager: SourceStateManager) {
-    return (await stateManager.keychain.retrieve(PASSWORD_KEY) as string | undefined) ?? DEFAULT_PASSWORD;
+export function getPassword(): string {
+    return (Application.getSecureState(PASSWORD_KEY) as string | undefined) ?? DEFAULT_PASSWORD;
+}
+
+export class AuthInterceptor extends PaperbackInterceptor {
+    constructor() {
+        super("tachidesk-auth")
+    }
+
+    override async interceptRequest(request: Request): Promise<Request> {
+        if (getAuthState()) {
+            request.headers = {
+                ...request.headers,
+                authorization: getAuthString()
+            }
+        }
+
+        return request
+    }
+
+    override async interceptResponse(_request: Request, _response: Response, data: ArrayBuffer): Promise<ArrayBuffer> {
+        return data
+    }
 }
 // ! Authentication End
 
+// ! Rate Limiting
+// BasicRateLimiter's `ignoreImages` only matches URLs ending in a well-known
+// image extension. Suwayomi serves thumbnails/pages from extensionless API
+// paths (e.g. `/api/v1/manga/1/thumbnail`), so those requests would be throttled
+// with the GraphQL calls and previews would fail to load. Only throttle the
+// GraphQL endpoint instead.
+export class GraphQLRateLimiter extends BasicRateLimiter {
+    override async interceptRequest(request: Request): Promise<Request> {
+        if (!request.url.includes(DEFAULT_GRAPHQL_ENDPOINT)) {
+            return request
+        }
+
+        return super.interceptRequest(request)
+    }
+}
+// ! Rate Limiting End
+
 // ! GraphQL Requests
 export async function graphqlRequest(
-    stateManager: SourceStateManager,
-    requestManager: RequestManager,
     query: string,
-    variables: Record<string, any> = {}
+    variables: Record<string, unknown> = {}
 ): Promise<any> {
-    const endpoint = await getServerGraphQL(stateManager);
+    const endpoint = getServerGraphQL();
 
-    const request = App.createRequest({
+    const request: Request = {
         url: endpoint,
         method: "POST",
         headers: {
             "Content-Type": "application/json",
             "Accept": "application/json"
         },
-        data: JSON.stringify({ query, variables })
-    });
+        body: JSON.stringify({ query, variables })
+    };
 
-    let response;
+    let response: Response;
+    let data: ArrayBuffer;
     try {
-        response = await requestManager.schedule(request, 0);
-    } catch (error: any) {
+        [response, data] = await Application.scheduleRequest(request);
+    } catch {
         throw new Error(`Failed to reach GraphQL endpoint: ${endpoint}`);
     }
 
@@ -336,15 +312,17 @@ export async function graphqlRequest(
         throw new Error("Unauthorized: check username/password.");
     }
 
+    const body = Application.arrayBufferToUTF8String(data);
+
     if (response.status < 200 || response.status >= 300) {
-        throw new Error(`GraphQL HTTP error ${response.status}: ${response.data}`);
+        throw new Error(`GraphQL HTTP error ${response.status}: ${body}`);
     }
 
     let json: any;
     try {
-        json = JSON.parse(response.data ?? "");
+        json = JSON.parse(body);
     } catch {
-        throw new Error(`GraphQL response was not valid JSON: ${response.data}`);
+        throw new Error(`GraphQL response was not valid JSON: ${body}`);
     }
 
     if (json.errors) {
@@ -354,13 +332,9 @@ export async function graphqlRequest(
     return json;
 }
 
-
-export async function testGraphQL(
-    stateManager: SourceStateManager,
-    requestManager: RequestManager
-): Promise<any | Error> {
+export async function testGraphQL(): Promise<any | Error> {
     try {
-        const result = await graphqlRequest(stateManager, requestManager, `
+        const result = await graphqlRequest(`
             query TestConnection {
                 aboutServer {
                     name
@@ -372,50 +346,6 @@ export async function testGraphQL(
     } catch (e) {
         return e instanceof Error ? e : new Error(String(e));
     }
-}
-
-
-export async function makeRequest(
-    stateManager: SourceStateManager,
-    requestManager: RequestManager,
-    apiEndpoint: string,
-    method = "GET",
-    data?: Record<string, string> | string,
-    headers: Record<string, string> = {}
-) {
-    const serverAPI = await getServerAPI(stateManager)
-
-    const request = App.createRequest({
-        url: serverAPI + apiEndpoint,
-        method,
-        data,
-        headers
-    })
-
-    let response;
-    try {
-        response = await requestManager.schedule(request, 0);
-    } catch {
-        return new Error(serverAPI + apiEndpoint)
-    }
-
-    if (response?.status == 401) {
-        return Error("Unauthorized " + JSON.stringify(await getAuthString(stateManager)))
-    }
-
-    if (response?.status != 200) {
-        return Error("Your query is invalid. " + JSON.stringify(response?.status))
-    }
-
-    try {
-        return JSON.parse(response.data ?? "")
-    } catch {
-        return Error(apiEndpoint)
-    }
-}
-
-export async function testRequest(stateManager: SourceStateManager, requestManager: RequestManager) {
-    return await testGraphQL(stateManager, requestManager)
 }
 // ! Requests End
 
@@ -437,11 +367,11 @@ const GQL_LIST_CATEGORIES = `
     }
 `;
 
-export async function fetchServerCategories(stateManager: SourceStateManager, requestManager: RequestManager) {
+export async function fetchServerCategories(): Promise<Record<string, tachiCategory>> {
     const categories: Record<string, tachiCategory> = {};
 
     try {
-        const result = await graphqlRequest(stateManager, requestManager, GQL_LIST_CATEGORIES);
+        const result = await graphqlRequest(GQL_LIST_CATEGORIES);
         const nodes = result?.data?.categories?.nodes ?? [];
 
         nodes.forEach((node: any) => {
@@ -471,20 +401,20 @@ export async function fetchServerCategories(stateManager: SourceStateManager, re
     return categories;
 }
 
-export async function setServerCategories(stateManager: SourceStateManager, categories: Record<string, tachiCategory>) {
-    await stateManager.store(SERVER_CATEGORIES_KEY, categories)
+export function setServerCategories(categories: Record<string, tachiCategory>) {
+    Application.setState(categories, SERVER_CATEGORIES_KEY)
 }
 
-export async function getServerCategories(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(SERVER_CATEGORIES_KEY) as Record<string, tachiCategory> | undefined) ?? DEFAULT_SERVER_CATEGORIES
+export function getServerCategories(): Record<string, tachiCategory> {
+    return (Application.getState(SERVER_CATEGORIES_KEY) as Record<string, tachiCategory> | undefined) ?? DEFAULT_SERVER_CATEGORIES
 }
 
-export async function setSelectedCategories(stateManager: SourceStateManager, selectedCategories: string[]) {
-    await stateManager.store(SELECTED_CATEGORIES_KEY, selectedCategories)
+export function setSelectedCategories(selectedCategories: string[]) {
+    Application.setState(selectedCategories, SELECTED_CATEGORIES_KEY)
 }
 
-export async function getSelectedCategories(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(SELECTED_CATEGORIES_KEY) as string[] | undefined) ?? DEFAULT_SELECTED_CATEGORIES;
+export function getSelectedCategories(): string[] {
+    return (Application.getState(SELECTED_CATEGORIES_KEY) as string[] | undefined) ?? DEFAULT_SELECTED_CATEGORIES;
 }
 
 export function getCategoriesIds(categories: Record<string, tachiCategory>) {
@@ -530,11 +460,11 @@ const GQL_LIST_SOURCES = `
     }
 `;
 
-export async function fetchServerSources(stateManager: SourceStateManager, requestManager: RequestManager) {
+export async function fetchServerSources(): Promise<Record<string, tachiSources>> {
     const sources: Record<string, tachiSources> = {};
 
     try {
-        const result = await graphqlRequest(stateManager, requestManager, GQL_LIST_SOURCES);
+        const result = await graphqlRequest(GQL_LIST_SOURCES);
         const nodes = result?.data?.sources?.nodes ?? [];
 
         nodes.forEach((node: any) => {
@@ -557,20 +487,20 @@ export async function fetchServerSources(stateManager: SourceStateManager, reque
     return sources;
 }
 
-export async function setServerSources(stateManager: SourceStateManager, sources: Record<string, tachiSources>) {
-    await stateManager.store(SERVER_SOURCES_KEY, sources);
+export function setServerSources(sources: Record<string, tachiSources>) {
+    Application.setState(sources, SERVER_SOURCES_KEY);
 }
 
-export async function getServerSources(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(SERVER_SOURCES_KEY) as Record<string, tachiSources> | undefined) ?? DEFAULT_SERVER_SOURCES
+export function getServerSources(): Record<string, tachiSources> {
+    return (Application.getState(SERVER_SOURCES_KEY) as Record<string, tachiSources> | undefined) ?? DEFAULT_SERVER_SOURCES
 }
 
-export async function setSelectedSources(stateManager: SourceStateManager, selectedSources: string[]) {
-    await stateManager.store(SELECTED_SOURCES_KEY, selectedSources)
+export function setSelectedSources(selectedSources: string[]) {
+    Application.setState(selectedSources, SELECTED_SOURCES_KEY)
 }
 
-export async function getSelectedSources(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(SELECTED_SOURCES_KEY) as string[] | undefined) ?? DEFAULT_SELECTED_SOURCES
+export function getSelectedSources(): string[] {
+    return (Application.getState(SELECTED_SOURCES_KEY) as string[] | undefined) ?? DEFAULT_SELECTED_SOURCES
 }
 
 export function getSourcesIds(sources: Record<string, tachiSources>) {
@@ -583,13 +513,13 @@ export function getSourcesIds(sources: Record<string, tachiSources>) {
 }
 
 export function getSourceFromId(sources: Record<string, tachiSources>, id: string): tachiSources {
-    return sources[id] ?? DEFAULT_SERVER_SOURCE
+    return sources[String(id)] ?? DEFAULT_SERVER_SOURCE
 }
 
 export function getSourceNameFromId(sources: Record<string, tachiSources>, id: string) {
     let sourceName = "OLD ENTRY OR ERROR"
     Object.values(sources).forEach(source => {
-        if (source.id === id) {
+        if (String(source.id) === String(id)) {
             sourceName = source.displayName
         }
     })
@@ -614,66 +544,66 @@ export function styleResolver(style: string): string {
     }
 }
 
-export async function setMangaPerRow(stateManager: SourceStateManager, rowNumber: number) {
-    await stateManager.store(MANGA_PER_ROW_KEY, rowNumber)
+export function setMangaPerRow(rowNumber: number) {
+    Application.setState(rowNumber, MANGA_PER_ROW_KEY)
 }
 
-export async function getMangaPerRow(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(MANGA_PER_ROW_KEY) as number | undefined) ?? DEFAULT_MANGA_PER_ROW;
+export function getMangaPerRow(): number {
+    return (Application.getState(MANGA_PER_ROW_KEY) as number | undefined) ?? DEFAULT_MANGA_PER_ROW;
 }
 
-export async function setUpdatedRowState(stateManager: SourceStateManager, state: boolean) {
-    await stateManager.store(UPDATED_ROW_STATE_KEY, state)
+export function setUpdatedRowState(state: boolean) {
+    Application.setState(state, UPDATED_ROW_STATE_KEY)
 }
 
-export async function getUpdatedRowState(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(UPDATED_ROW_STATE_KEY) as boolean | undefined) ?? DEFAULT_UPDATED_ROW_STATE;
+export function getUpdatedRowState(): boolean {
+    return (Application.getState(UPDATED_ROW_STATE_KEY) as boolean | undefined) ?? DEFAULT_UPDATED_ROW_STATE;
 }
 
-export async function setCategoryRowState(stateManager: SourceStateManager, state: boolean) {
-    await stateManager.store(CATEGORY_ROW_STATE_KEY, state)
+export function setCategoryRowState(state: boolean) {
+    Application.setState(state, CATEGORY_ROW_STATE_KEY)
 }
 
-export async function getCategoryRowState(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(CATEGORY_ROW_STATE_KEY) as boolean | undefined) ?? DEFAULT_CATEGORY_ROW_STATE;
+export function getCategoryRowState(): boolean {
+    return (Application.getState(CATEGORY_ROW_STATE_KEY) as boolean | undefined) ?? DEFAULT_CATEGORY_ROW_STATE;
 }
 
-export async function setSourceRowState(stateManager: SourceStateManager, state: boolean) {
-    await stateManager.store(SOURCE_ROW_STATE_KEY, state)
+export function setSourceRowState(state: boolean) {
+    Application.setState(state, SOURCE_ROW_STATE_KEY)
 }
 
-export async function getSourceRowState(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(SOURCE_ROW_STATE_KEY) as boolean | undefined) ?? DEFAULT_SOURCE_ROW_STATE;
+export function getSourceRowState(): boolean {
+    return (Application.getState(SOURCE_ROW_STATE_KEY) as boolean | undefined) ?? DEFAULT_SOURCE_ROW_STATE;
 }
 
-export async function setUpdatedRowStyle(stateManager: SourceStateManager, style: string[]) {
-    await stateManager.store(UPDATED_ROW_STYLE_KEY, style)
+export function setUpdatedRowStyle(style: string[]) {
+    Application.setState(style, UPDATED_ROW_STYLE_KEY)
 }
 
-export async function getUpdatedRowStyle(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(UPDATED_ROW_STYLE_KEY) as string[] | undefined) ?? DEFAULT_UPDATED_ROW_STYLE;
+export function getUpdatedRowStyle(): string[] {
+    return (Application.getState(UPDATED_ROW_STYLE_KEY) as string[] | undefined) ?? DEFAULT_UPDATED_ROW_STYLE;
 }
 
-export async function setCategoryRowStyle(stateManager: SourceStateManager, style: string[]) {
-    await stateManager.store(CATEGORY_ROW_STYLE_KEY, style)
+export function setCategoryRowStyle(style: string[]) {
+    Application.setState(style, CATEGORY_ROW_STYLE_KEY)
 }
 
-export async function getCategoryRowStyle(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(CATEGORY_ROW_STYLE_KEY) as string[] | undefined) ?? DEFAULT_CATEGORY_ROW_STYLE;
+export function getCategoryRowStyle(): string[] {
+    return (Application.getState(CATEGORY_ROW_STYLE_KEY) as string[] | undefined) ?? DEFAULT_CATEGORY_ROW_STYLE;
 }
 
-export async function setSourceRowStyle(stateManager: SourceStateManager, style: string) {
-    await stateManager.store(SOURCE_ROW_STYLE_KEY, style)
+export function setSourceRowStyle(style: string[]) {
+    Application.setState(style, SOURCE_ROW_STYLE_KEY)
 }
 
-export async function getSourceRowStyle(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(SOURCE_ROW_STYLE_KEY) as string[] | undefined) ?? DEFAULT_SOURCE_ROW_STYLE;
+export function getSourceRowStyle(): string[] {
+    return (Application.getState(SOURCE_ROW_STYLE_KEY) as string[] | undefined) ?? DEFAULT_SOURCE_ROW_STYLE;
 }
 // ! Homepage Settings End
 
 // ! Languages Settings Start
-export async function getServerLanguages(stateManager: SourceStateManager) {
-    const serverSources = await getServerSources(stateManager)
+export function getServerLanguages() {
+    const serverSources = getServerSources()
     const serverLanguages = Object.values(serverSources).map((source) => source.lang)
     const languages = getLanguageCodes()
 
@@ -696,30 +626,30 @@ export function getLanguageName(languageCode: string): string {
     return languages[languageCode] ?? languageCode
 }
 
-export async function setSelectedLanguages(stateManager: SourceStateManager, languages: string[]) {
-    await stateManager.store(SELECTED_LANGUAGES_KEY, languages)
+export function setSelectedLanguages(languages: string[]) {
+    Application.setState(languages, SELECTED_LANGUAGES_KEY)
 }
 
-export async function getSelectedLanguages(stateManager: SourceStateManager) {
-    return (await stateManager.retrieve(SELECTED_LANGUAGES_KEY) as string[] | undefined) ?? DEFAULT_SELECTED_LANGUAGES
+export function getSelectedLanguages(): string[] {
+    return (Application.getState(SELECTED_LANGUAGES_KEY) as string[] | undefined) ?? DEFAULT_SELECTED_LANGUAGES
 }
 // ! Languages settings end
 
-export async function v1Migration(stateManager: SourceStateManager) {
-    const serverAddress = await stateManager.retrieve("server_address")
-    const selectedCategories = await stateManager.retrieve("selected_category")
-    const selectedSources = await stateManager.retrieve("selected_sources")
+export function v1Migration() {
+    const serverAddress = Application.getState("server_address")
+    const selectedCategories = Application.getState("selected_category") as string[] | undefined
+    const selectedSources = Application.getState("selected_sources") as string[] | undefined
 
     if (serverAddress) {
-        await setServerURL(stateManager, serverAddress)
-        await stateManager.store("server_address", undefined)
+        setServerURL(serverAddress as string)
+        Application.setState(undefined, "server_address")
     }
     if (selectedCategories) {
-        await stateManager.store("selected_category", undefined)
-        await setSelectedCategories(stateManager, selectedCategories)
+        Application.setState(undefined, "selected_category")
+        setSelectedCategories(selectedCategories)
     }
     if (selectedSources) {
-        await stateManager.store("selected_sources", undefined)
-        await setSelectedSources(stateManager, selectedSources)
+        Application.setState(undefined, "selected_sources")
+        setSelectedSources(selectedSources)
     }
 }
