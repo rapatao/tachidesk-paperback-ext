@@ -27,11 +27,8 @@ import { SettingsForm } from "./Settings.js";
 import {
     AuthInterceptor,
     DEFAULT_MANGA_PER_ROW,
-    DEFAULT_SERVER_URL,
     fetchServerCategories,
     fetchServerSources,
-    getCategoryFromId,
-    getCategoryNameFromId,
     getCategoryRowState,
     getCategoryRowStyle,
     getMangaPerRow,
@@ -47,6 +44,8 @@ import {
     getUpdatedRowStyle,
     graphqlRequest,
     GraphQLRateLimiter,
+    setSelectedCategories,
+    setSelectedSources,
     setServerCategories,
     setServerSources,
     testGraphQL,
@@ -484,18 +483,58 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
             ];
         }
 
-        // Refresh sources/categories in the background
-        if (getServerURL() !== DEFAULT_SERVER_URL) {
-            try {
-                const [sources, categories] = await Promise.all([
-                    fetchServerSources(),
-                    fetchServerCategories(),
-                ]);
-                setServerSources(sources);
-                setServerCategories(categories);
-            } catch (e) {
-                console.log(`Failed to refresh server data: ${e}`);
+        // Refresh sources/categories from the server. Always attempt the refresh,
+        // including for the default URL, so stale persisted state gets replaced.
+        try {
+            const [sources, categories] = await Promise.all([
+                fetchServerSources(),
+                fetchServerCategories(),
+            ]);
+            setServerSources(sources);
+            setServerCategories(categories);
+
+            // Drop selections that no longer exist on the server so stale entries
+            // (previously shown as "OLD ENTRY OR ERROR") disappear from both the
+            // homepage and the settings list. Only prune against non-empty maps so
+            // an unexpectedly empty response never wipes the user's selections.
+            // Legacy builds stored category ids JSON-stringified (e.g. "\"1\""), so
+            // normalize those to the plain id when the underlying entry exists.
+            const normalizeSelection = (selectedIds: string[], validIds: Set<string>) => {
+                const normalized: string[] = [];
+                for (const id of selectedIds) {
+                    const raw = String(id);
+                    const candidate = validIds.has(raw)
+                        ? raw
+                        : validIds.has(raw.replace(/^"|"$/g, ""))
+                          ? raw.replace(/^"|"$/g, "")
+                          : undefined;
+                    if (candidate !== undefined && !normalized.includes(candidate)) {
+                        normalized.push(candidate);
+                    }
+                }
+                return normalized;
+            };
+
+            if (Object.keys(sources).length > 0) {
+                const selectedSources = getSelectedSources();
+                const normalized = normalizeSelection(selectedSources, new Set(Object.keys(sources)));
+                if (normalized.join("\u0000") !== selectedSources.join("\u0000")) {
+                    setSelectedSources(normalized);
+                }
             }
+
+            if (Object.keys(categories).length > 0) {
+                const selectedCategories = getSelectedCategories();
+                const normalized = normalizeSelection(
+                    selectedCategories,
+                    new Set(Object.keys(categories))
+                );
+                if (normalized.join("\u0000") !== selectedCategories.join("\u0000")) {
+                    setSelectedCategories(normalized);
+                }
+            }
+        } catch (e) {
+            console.log(`Failed to refresh server data: ${e}`);
         }
 
         const serverSources = getServerSources();
@@ -520,18 +559,30 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
 
         if (categoryRowState) {
             const selectedCategories = getSelectedCategories();
-            const orderedCategoryIds = Object.keys(serverCategories)
-                .filter((key) => selectedCategories.includes(key))
-                .sort((a, b) => {
-                    const aOrder = getCategoryFromId(serverCategories, a).order;
-                    const bOrder = getCategoryFromId(serverCategories, b).order;
-                    return aOrder - bOrder;
-                });
+            const selectedCategoryEntries: {
+                key: string;
+                category: { name: string; order?: number };
+            }[] = [];
 
-            for (const categoryId of orderedCategoryIds) {
+            for (const key of Object.keys(serverCategories)) {
+                if (!selectedCategories.includes(key)) {
+                    continue;
+                }
+                const category = serverCategories[key];
+                if (!category || typeof category.name !== "string") {
+                    continue;
+                }
+                selectedCategoryEntries.push({ key, category });
+            }
+
+            selectedCategoryEntries.sort(
+                (a, b) => (a.category.order ?? 0) - (b.category.order ?? 0)
+            );
+
+            for (const { key, category } of selectedCategoryEntries) {
                 sections.push({
-                    id: "category-" + categoryId,
-                    title: getCategoryNameFromId(serverCategories, categoryId),
+                    id: "category-" + key,
+                    title: category.name,
                     type: sectionTypeForStyle(categoryRowStyle),
                 });
             }
@@ -541,23 +592,30 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
             const selectedSources = getSelectedSources();
 
             for (const sourceId of selectedSources) {
-                // Skip stale selections (e.g. migrated from an older server or an
-                // uninstalled extension) instead of showing "OLD ENTRY OR ERROR".
-                const source = serverSources[String(sourceId)];
+                // Resolve by map key first, then by source id. Skip stale selections
+                // (e.g. migrated from an older server or an uninstalled extension)
+                // instead of showing "OLD ENTRY OR ERROR".
+                const source =
+                    serverSources[String(sourceId)] ??
+                    Object.values(serverSources).find(
+                        (candidate) => String(candidate.id) === String(sourceId)
+                    );
                 if (!source) {
                     continue;
                 }
 
+                const sourceName = source.displayName || source.name || String(sourceId);
+
                 sections.push({
                     id: "popular-" + sourceId,
-                    title: getSourceNameFromId(serverSources, sourceId) + " (Popular)",
+                    title: sourceName + " (Popular)",
                     type: sectionTypeForStyle(sourceRowStyle),
                 });
 
                 if (source.supportsLatest) {
                     sections.push({
                         id: "latest-" + sourceId,
-                        title: getSourceNameFromId(serverSources, sourceId) + " (Latest)",
+                        title: sourceName + " (Latest)",
                         type: sectionTypeForStyle(sourceRowStyle),
                     });
                 }

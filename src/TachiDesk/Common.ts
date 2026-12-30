@@ -420,25 +420,26 @@ export function getSelectedCategories(): string[] {
 export function getCategoriesIds(categories: Record<string, tachiCategory>) {
     let categoryIds: string[] = [];
     Object.values(categories).forEach(category => {
-        categoryIds.push(JSON.stringify(category.id))
+        categoryIds.push(String(category.id))
     })
 
     return categoryIds
 }
 
+export function findCategoryFromId(categories: Record<string, tachiCategory>, id: string): tachiCategory | undefined {
+    const direct = categories[String(id)];
+    if (direct) {
+        return direct;
+    }
+    return Object.values(categories).find(category => String(category.id) === String(id));
+}
+
 export function getCategoryFromId(categories: Record<string, tachiCategory>, id: string): tachiCategory {
-    return categories[id] ?? DEFAULT_SERVER_CATEGORY
+    return findCategoryFromId(categories, id) ?? DEFAULT_SERVER_CATEGORY
 }
 
 export function getCategoryNameFromId(categories: Record<string, tachiCategory>, id: string) {
-    let categoryName = "OLD ENTRY OR ERROR"
-    Object.values(categories).forEach(category => {
-        if (JSON.stringify(category.id) == id) {
-            categoryName = category.name
-        }
-    })
-
-    return categoryName
+    return findCategoryFromId(categories, id)?.name ?? "OLD ENTRY OR ERROR"
 }
 // ! Categories End
 
@@ -513,18 +514,20 @@ export function getSourcesIds(sources: Record<string, tachiSources>) {
 }
 
 export function getSourceFromId(sources: Record<string, tachiSources>, id: string): tachiSources {
-    return sources[String(id)] ?? DEFAULT_SERVER_SOURCE
+    const direct = sources[String(id)];
+    if (direct) {
+        return direct;
+    }
+    return Object.values(sources).find(source => String(source.id) === String(id)) ?? DEFAULT_SERVER_SOURCE
 }
 
 export function getSourceNameFromId(sources: Record<string, tachiSources>, id: string) {
-    let sourceName = "OLD ENTRY OR ERROR"
-    Object.values(sources).forEach(source => {
-        if (String(source.id) === String(id)) {
-            sourceName = source.displayName
-        }
-    })
-
-    return sourceName
+    const direct = sources[String(id)];
+    const source = direct ?? Object.values(sources).find(source => String(source.id) === String(id));
+    if (!source) {
+        return "OLD ENTRY OR ERROR"
+    }
+    return source.displayName || source.name || "OLD ENTRY OR ERROR"
 }
 // ! Sources End
 
