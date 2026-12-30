@@ -1,0 +1,43 @@
+{
+  "buildTime": "2026-12-30T16:43:48.846Z",
+  "builtWith": {
+    "toolchain": "1.0.0-alpha.95",
+    "types": "1.0.0-alpha.95"
+  },
+  "repository": {
+    "name": "tachidesk-paperback-ext",
+    "description": "Community maintained Paperback extension repository"
+  },
+  "sources": [
+    {
+      "version": "4.0.0",
+      "name": "Tachidesk",
+      "icon": "icon.png",
+      "developers": [
+        {
+          "name": "ofelizestevez"
+        },
+        {
+          "name": "Alles"
+        }
+      ],
+      "description": "Paperback extension which aims to bridge all of Tachidesks features and the Paperback App. (GraphQL)",
+      "contentRating": "SAFE",
+      "badges": [
+        {
+          "label": "Self-hosted",
+          "backgroundColor": "#000000",
+          "textColor": "#ffffff"
+        }
+      ],
+      "capabilities": [
+        1,
+        64,
+        32,
+        4,
+        2
+      ],
+      "id": "TachiDesk"
+    }
+  ]
+}
