@@ -32,5 +32,6 @@ export default {
         SourceIntents.SETTINGS_FORM_PROVIDING,
         SourceIntents.DISCOVER_SECTION_PROVIDING,
         SourceIntents.PROGRESS_PROVIDING,
+        SourceIntents.MANAGED_COLLECTION_PROVIDING,
     ],
 } satisfies ExtensionInfo;

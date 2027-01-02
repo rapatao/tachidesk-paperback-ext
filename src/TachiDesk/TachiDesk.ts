@@ -11,6 +11,10 @@ import {
     type ExtensionImpl,
     type FormSectionElement,
     type MangaInfo,
+    type ManagedCollection,
+    type ManagedCollectionChange,
+    type ManagedCollectionChangeFailure,
+    type ManagedCollectionItems,
     type MangaProgress,
     type Metadata,
     type PagedResults,
@@ -68,6 +72,46 @@ const GQL_GET_MANGA = `
             status
             thumbnailUrl
             lastFetchedAt
+            source {
+                isNsfw
+            }
+        }
+    }
+`;
+
+const GQL_GET_CATEGORIES = `
+    query GetCategories {
+        categories {
+            nodes {
+                id
+                name
+            }
+        }
+    }
+`;
+
+const GQL_UPDATE_MANGA_CATEGORIES = `
+    mutation UpdateMangaCategories(
+        $id: Int!
+        $add: [Int!]
+        $remove: [Int!]
+    ) {
+        updateMangaCategories(
+            input: { id: $id, patch: { addToCategories: $add, removeFromCategories: $remove } }
+        ) {
+            manga {
+                id
+            }
+        }
+    }
+`;
+
+const GQL_SET_MANGA_IN_LIBRARY = `
+    mutation SetMangaInLibrary($id: Int!) {
+        updateManga(input: { id: $id, patch: { inLibrary: true } }) {
+            manga {
+                id
+            }
         }
     }
 `;
@@ -189,8 +233,13 @@ const GQL_GET_SOURCE_MANGAS = `
 `;
 
 const GQL_SEARCH_SOURCE = `
-    mutation SearchSource($sourceId: LongString!, $query: String, $page: Int!) {
-        fetchSourceManga(input: { source: $sourceId, type: SEARCH, page: $page, query: $query }) {
+    mutation SearchSource(
+        $sourceId: LongString!
+        $type: FetchSourceMangaType!
+        $query: String
+        $page: Int!
+    ) {
+        fetchSourceManga(input: { source: $sourceId, type: $type, page: $page, query: $query }) {
             hasNextPage
             mangas {
                 id
@@ -305,6 +354,34 @@ function imageUrlFor(
     return "";
 }
 
+function contentRatingFor(isNsfw: boolean | undefined | null): ContentRating {
+    return isNsfw ? ContentRating.ADULT : ContentRating.EVERYONE;
+}
+
+const ADULT_GENRES = new Set(["adult", "hentai", "pornographic", "erotica"]);
+const MATURE_GENRES = new Set(["mature", "ecchi", "smut", "gore", "sexual violence"]);
+
+function contentRatingForGenres(genres: string[], isNsfw: boolean | undefined | null): ContentRating {
+    const normalized = genres.map((genre) => genre.trim().toLowerCase());
+    if (isNsfw || normalized.some((genre) => ADULT_GENRES.has(genre))) {
+        return ContentRating.ADULT;
+    }
+    if (normalized.some((genre) => MATURE_GENRES.has(genre))) {
+        return ContentRating.MATURE;
+    }
+    return ContentRating.EVERYONE;
+}
+
+function sourceContentRating(
+    serverSources: Record<string, { isNsfw?: boolean }>,
+    sourceId: string | number
+): ContentRating {
+    return contentRatingFor(serverSources[String(sourceId)]?.isNsfw);
+}
+
+const SORT_POPULAR = "popular";
+const SORT_LATEST = "latest";
+
 interface MangaTileNode {
     id: number | string;
     title: string;
@@ -371,7 +448,7 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
             synopsis: manga.description ?? "",
             primaryTitle: manga.title ?? "",
             secondaryTitles: [],
-            contentRating: ContentRating.EVERYONE,
+            contentRating: contentRatingForGenres(genres, manga.source?.isNsfw),
             status: manga.status ?? undefined,
             artist: manga.artist ?? undefined,
             author: manga.author ?? undefined,
@@ -661,6 +738,7 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
         const items: DiscoverSectionItem[] = [];
         let mangas: MangaTileNode[] = [];
         let hasNextPage = false;
+        let contentRating = ContentRating.EVERYONE;
 
         if (sectionId === "updated") {
             const mangaPerRow = getMangaPerRow();
@@ -690,6 +768,7 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
             });
             mangas = res?.data?.fetchSourceManga?.mangas ?? [];
             hasNextPage = !!res?.data?.fetchSourceManga?.hasNextPage;
+            contentRating = sourceContentRating(getServerSources(), sourceId);
         } else {
             return EndOfPageResults;
         }
@@ -712,7 +791,7 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
                     mangaId: idStr,
                     imageUrl,
                     title: manga.title,
-                    contentRating: ContentRating.EVERYONE,
+                    contentRating,
                 });
             } else if (itemType === "prominentCarouselItem") {
                 items.push({
@@ -720,7 +799,7 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
                     mangaId: idStr,
                     imageUrl,
                     title: manga.title,
-                    contentRating: ContentRating.EVERYONE,
+                    contentRating,
                 });
             } else {
                 items.push({
@@ -728,7 +807,7 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
                     mangaId: idStr,
                     imageUrl,
                     title: manga.title,
-                    contentRating: ContentRating.EVERYONE,
+                    contentRating,
                 });
             }
         }
@@ -739,10 +818,17 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
         };
     }
 
+    async getSortingOptions(_query: SearchQuery<Metadata>): Promise<SortingOption[]> {
+        return [
+            { id: SORT_POPULAR, label: "Popular" },
+            { id: SORT_LATEST, label: "Latest" },
+        ];
+    }
+
     async getSearchResults(
         query: SearchQuery<Metadata>,
         metadata: Metadata | undefined,
-        _sortingOption: SortingOption | undefined
+        sortingOption: SortingOption | undefined
     ): Promise<PagedResults<SearchResultItem>> {
         const serverSources = getServerSources();
         const selectedSources = getSelectedSources();
@@ -764,8 +850,21 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
             }
 
             try {
+                let type = "SEARCH";
+                if (searchTerm === null) {
+                    if (sortingOption?.id === SORT_POPULAR) {
+                        type = "POPULAR";
+                    } else if (sortingOption?.id === SORT_LATEST) {
+                        if (!serverSources[String(source)]?.supportsLatest) {
+                            continue;
+                        }
+                        type = "LATEST";
+                    }
+                }
+
                 const result = await graphqlRequest(GQL_SEARCH_SOURCE, {
                     sourceId: source,
+                    type,
                     query: searchTerm,
                     page,
                 });
@@ -782,7 +881,7 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
                         title: manga.title,
                         imageUrl: imageUrlFor(serverURL, manga.id, manga.thumbnailUrl),
                         subtitle: getSourceNameFromId(serverSources, source),
-                        contentRating: ContentRating.EVERYONE,
+                        contentRating: sourceContentRating(serverSources, source),
                     });
                 }
                 metaSources[source] = !!fetchResult.hasNextPage;
@@ -796,6 +895,73 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
             items,
             metadata: items.length !== 0 ? { page: page + 1, sources: metaSources } : undefined,
         };
+    }
+
+    async getManagedCollections(): Promise<ManagedCollection[]> {
+        const result = await graphqlRequest(GQL_GET_CATEGORIES, {});
+        const nodes: { id: number; name: string }[] = result?.data?.categories?.nodes ?? [];
+        return nodes.map((node) => ({ id: String(node.id), title: node.name }));
+    }
+
+    async getManagedCollectionItems(
+        collections: ManagedCollection[]
+    ): Promise<ManagedCollectionItems[]> {
+        const serverURL = getServerURL();
+        const results: ManagedCollectionItems[] = [];
+
+        for (const collection of collections) {
+            const res = await graphqlRequest(GQL_GET_CATEGORY_MANGAS, {
+                categoryId: parseInt(collection.id, 10),
+            });
+            const nodes: MangaTileNode[] = res?.data?.category?.mangas?.nodes ?? [];
+            results.push({
+                collectionId: collection.id,
+                items: nodes.map((node) => ({
+                    mangaId: String(node.id),
+                    mangaInfo: {
+                        thumbnailUrl: imageUrlFor(serverURL, node.id, node.thumbnailUrl),
+                        synopsis: "",
+                        primaryTitle: node.title ?? "",
+                        secondaryTitles: [],
+                        contentRating: ContentRating.EVERYONE,
+                    },
+                })),
+            });
+        }
+
+        return results;
+    }
+
+    async applyManagedCollectionChanges(
+        changes: ManagedCollectionChange[]
+    ): Promise<ManagedCollectionChangeFailure[]> {
+        const failures: ManagedCollectionChangeFailure[] = [];
+        const realCategoryIds = (...collections: (ManagedCollection | undefined)[]): number[] =>
+            collections
+                .filter((c): c is ManagedCollection => c !== undefined)
+                .map((c) => parseInt(c.id, 10))
+                .filter((id) => Number.isFinite(id) && id !== 0);
+
+        for (const change of changes) {
+            try {
+                const id = parseInt(change.sourceManga.mangaId, 10);
+                const to = change.type === "remove" ? undefined : change.to;
+                const from = change.type === "add" ? undefined : change.from;
+
+                if (to) {
+                    await graphqlRequest(GQL_SET_MANGA_IN_LIBRARY, { id });
+                }
+                await graphqlRequest(GQL_UPDATE_MANGA_CATEGORIES, {
+                    id,
+                    add: realCategoryIds(to),
+                    remove: realCategoryIds(from),
+                });
+            } catch (e) {
+                failures.push({ changeId: change.id, reason: String(e) });
+            }
+        }
+
+        return failures;
     }
 
     async getSettingsForm(): Promise<Form> {
