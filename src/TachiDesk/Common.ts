@@ -250,6 +250,13 @@ export class AuthInterceptor extends PaperbackInterceptor {
     }
 
     override async interceptRequest(request: Request): Promise<Request> {
+        const base = getServerURL()
+        const bareBase = base.slice(0, -1)
+        // Library entries saved by older builds hold URLs missing the slash after the host.
+        if (request.url.startsWith(bareBase + "api/")) {
+            request.url = base + request.url.slice(bareBase.length)
+        }
+
         if (getAuthState()) {
             request.headers = {
                 ...request.headers,
