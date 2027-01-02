@@ -357,7 +357,10 @@ export class TachiDeskExtension implements ExtensionImpl<typeof TachiDeskConfig>
                 id: "0",
                 title: "genres",
                 tags: genres.map((tag) => ({
-                    id: tag,
+                    id: encodeURIComponent(tag).replace(
+                        /[!~*']/g,
+                        (c) => "%" + c.charCodeAt(0).toString(16),
+                    ),
                     title: tag,
                 })),
             },
